@@ -30,6 +30,10 @@ pub struct TableSizeError {
 }
 
 /// The compression context for all outbound field blocks on a connection.
+///
+/// A clone is an independent snapshot. A sender can prepare a block on
+/// the snapshot and commit it only once transmission starts.
+#[derive(Clone)]
 pub struct Encoder {
     table: Table,
     max_protocol_table_size: u32,

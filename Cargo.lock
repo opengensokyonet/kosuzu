@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "bytes"
-version = "1.12.2"
+version = "1.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
+checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
 name = "futures-core"
@@ -47,6 +47,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "iku_pseudo_headers"
+version = "0.0.0"
+source = "git+https://github.com/opengensokyonet/iku?rev=21de8b57a23c5cb08bcc68b5a2acaf45860c613e#21de8b57a23c5cb08bcc68b5a2acaf45860c613e"
+dependencies = [
+ "bytes",
+ "iku_semantics",
+ "iku_uri",
+ "nitori_bytes",
+ "nitori_hetero",
+ "snafu",
+]
+
+[[package]]
+name = "iku_pseudo_headers_extended_connect"
+version = "0.0.0"
+source = "git+https://github.com/opengensokyonet/iku?rev=21de8b57a23c5cb08bcc68b5a2acaf45860c613e#21de8b57a23c5cb08bcc68b5a2acaf45860c613e"
+dependencies = [
+ "bytes",
+ "iku_pseudo_headers",
+ "iku_semantics",
+ "iku_semantics_extended_connect",
+ "iku_uri",
+ "nitori_bytes",
+ "nitori_hetero",
+ "snafu",
+]
+
+[[package]]
 name = "iku_semantics"
 version = "0.0.0"
 source = "git+https://github.com/opengensokyonet/iku?rev=21de8b57a23c5cb08bcc68b5a2acaf45860c613e#21de8b57a23c5cb08bcc68b5a2acaf45860c613e"
@@ -60,12 +88,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "iku_semantics_extended_connect"
+version = "0.0.0"
+source = "git+https://github.com/opengensokyonet/iku?rev=21de8b57a23c5cb08bcc68b5a2acaf45860c613e#21de8b57a23c5cb08bcc68b5a2acaf45860c613e"
+dependencies = [
+ "bytes",
+ "iku_semantics",
+ "nitori_bytes",
+ "nitori_hetero",
+]
+
+[[package]]
 name = "iku_uri"
 version = "0.0.0"
 source = "git+https://github.com/opengensokyonet/iku?rev=21de8b57a23c5cb08bcc68b5a2acaf45860c613e#21de8b57a23c5cb08bcc68b5a2acaf45860c613e"
 dependencies = [
  "bytes",
  "nitori_bytes",
+ "snafu",
+]
+
+[[package]]
+name = "kosuzu_connection"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "iku_pseudo_headers",
+ "iku_pseudo_headers_extended_connect",
+ "iku_semantics",
+ "iku_semantics_extended_connect",
+ "iku_uri",
+ "kosuzu_hpack",
+ "kosuzu_wire",
+ "nitori_call",
+ "nitori_clock",
+ "nitori_driver",
+ "nitori_io",
+ "nitori_sync",
  "snafu",
 ]
 
@@ -122,6 +181,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "nitori_clock"
+version = "0.0.0"
+source = "git+https://github.com/opengensokyonet/nitori?rev=8e55881480756ffbbaeb5981f125385591b4b219#8e55881480756ffbbaeb5981f125385591b4b219"
+
+[[package]]
+name = "nitori_driver"
+version = "0.0.0"
+source = "git+https://github.com/opengensokyonet/nitori?rev=8e55881480756ffbbaeb5981f125385591b4b219#8e55881480756ffbbaeb5981f125385591b4b219"
+dependencies = [
+ "futures-util",
+ "nitori_call",
+ "nitori_clock",
+ "nitori_driver_macros",
+ "nitori_hetero",
+ "snafu",
+]
+
+[[package]]
+name = "nitori_driver_macros"
+version = "0.0.0"
+source = "git+https://github.com/opengensokyonet/nitori?rev=8e55881480756ffbbaeb5981f125385591b4b219#8e55881480756ffbbaeb5981f125385591b4b219"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn",
+]
+
+[[package]]
 name = "nitori_hetero"
 version = "0.0.0"
 source = "git+https://github.com/opengensokyonet/nitori?rev=8e55881480756ffbbaeb5981f125385591b4b219#8e55881480756ffbbaeb5981f125385591b4b219"
@@ -139,6 +226,11 @@ dependencies = [
 
 [[package]]
 name = "nitori_iter"
+version = "0.0.0"
+source = "git+https://github.com/opengensokyonet/nitori?rev=8e55881480756ffbbaeb5981f125385591b4b219#8e55881480756ffbbaeb5981f125385591b4b219"
+
+[[package]]
+name = "nitori_sync"
 version = "0.0.0"
 source = "git+https://github.com/opengensokyonet/nitori?rev=8e55881480756ffbbaeb5981f125385591b4b219#8e55881480756ffbbaeb5981f125385591b4b219"
 

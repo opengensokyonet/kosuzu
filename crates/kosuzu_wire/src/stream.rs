@@ -66,10 +66,10 @@ impl StreamId {
     /// The next identifier of the same parity, or `None` on exhaustion.
     /// Starting at [`Self::ZERO`] yields the first server stream identifier.
     pub const fn checked_next(self) -> Option<Self> {
-        if self.0 > Self::MAX.0 - 2 {
-            return None;
+        match self.0.checked_add(2) {
+            Some(next) if next <= Self::MAX.0 => Some(Self(next)),
+            _ => None,
         }
-        Some(Self(self.0 + 2))
     }
 }
 

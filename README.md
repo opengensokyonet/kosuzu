@@ -1,9 +1,30 @@
 # kosuzu
 
-HTTP/2 framing and header compression for the Open Gensokyo Network.
-Both [`kosuzu_wire`](crates/kosuzu_wire/src/lib.rs) and
-[`kosuzu_hpack`](crates/kosuzu_hpack/src/lib.rs) use `no_std` with
-`alloc` and forbid unsafe Rust. Neither crate is published.
+HTTP/2 connections, framing and header compression for the Open Gensokyo
+Network. All three crates use `no_std` with `alloc`, forbid unsafe Rust and
+are unpublished.
+
+## Driving a connection
+
+[`kosuzu_connection`](crates/kosuzu_connection/src/lib.rs) accepts one
+duplex `nitori_io` stream. Share `ConnectionDriver::new(role, io)` in an
+`Rc<RefCell<_>>` or, with the `std` feature, an `Arc<Mutex<_>>`. Poll a
+single `SharedConnectionDriver` alongside tasks using `ConnectionHandle`.
+The client calls `open_request()`, the server calls `accept_request()`.
+Each returns independent receive and send ends. A write commits to a
+two-item queue. Bound each application chunk to limit local send memory.
+
+The default connection omits RFC 8441. Select
+`ConnectionDriver::with_part(role, io, extended_connect::Part::default())`
+at both ends and wait for `peer_settings()` on the client before sending
+a protocol-bearing CONNECT. Only a server advertises support.
+`extended_connect::Part::disabled()` disables the extension locally even
+when the peer advertises it. CONNECT requests cannot carry trailers.
+Successful CONNECT responses switch the stream to bidirectional DATA.
+
+A clean read EOF stops new requests and allows pending responses to
+flush. If DATA still needs credit that can no longer arrive, the driver
+reports `DriveError::CreditAtEof` with the affected stream ID.
 
 ## Reading and writing frames
 

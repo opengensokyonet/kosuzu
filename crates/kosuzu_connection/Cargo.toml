@@ -1,0 +1,27 @@
+[package]
+name = "kosuzu_connection"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "HTTP/2 connection driver and independent request stream ends"
+
+[features]
+default = []
+std = ["nitori_driver/std", "nitori_sync/std"]
+
+[dependencies]
+kosuzu_wire = { path = "../kosuzu_wire" }
+kosuzu_hpack = { path = "../kosuzu_hpack" }
+bytes.workspace = true
+iku_pseudo_headers.workspace = true
+iku_pseudo_headers_extended_connect.workspace = true
+iku_semantics.workspace = true
+iku_semantics_extended_connect.workspace = true
+iku_uri.workspace = true
+nitori_call.workspace = true
+nitori_clock.workspace = true
+nitori_driver.workspace = true
+nitori_io.workspace = true
+nitori_sync.workspace = true
+snafu.workspace = true
