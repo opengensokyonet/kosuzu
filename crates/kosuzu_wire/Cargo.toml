@@ -1,0 +1,14 @@
+[package]
+name = "kosuzu_wire"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "HTTP/2 frame, settings and connection preface codecs for no_std"
+
+[dependencies]
+bytes.workspace = true
+nitori_call.workspace = true
+nitori_bytes.workspace = true
+nitori_io.workspace = true
+snafu.workspace = true

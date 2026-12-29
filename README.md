@@ -1,0 +1,87 @@
+# kosuzu
+
+HTTP/2 framing for the Open Gensokyo Network. The unpublished
+[`kosuzu_wire`](crates/kosuzu_wire/src/lib.rs) crate uses `no_std` with
+`alloc` and forbids unsafe Rust.
+
+## Reading and writing frames
+
+The codec covers the connection preface, frame format, stream identifiers,
+ten standard frames, six settings and error codes of
+[RFC 9113](https://www.rfc-editor.org/rfc/rfc9113.html)
+(§§3.4, 4, 5.1.1, 6 and 7).
+
+1. On the server, feed the client's 24-byte prefix to `Preface::feed`.
+   It stops at the first mismatch or the end of the prefix. Call `finish`
+   on EOF. In both directions, use `FrameHeader::check_initial_settings`
+   on the first frame and validate its payload.
+2. Construct a `Codec` with the **sender's role**. Set the maximum payload
+   to the limit advertised by the receiver. The initial limit is 16,384
+   octets and the largest legal limit is 16,777,215.
+3. Use `Codec::decode` to borrow one frame from a slice. For a byte stream,
+   use the [`nitori_io` operations](crates/kosuzu_wire/src/io.rs).
+   Read the header first when checking frame order. After HEADERS or
+   PUSH_PROMISE without END_HEADERS, only CONTINUATION on that same stream
+   is legal until END_HEADERS. Check this before skipping any unknown frame.
+4. For output, `Codec::prepare` checks the complete wire-format payload and
+   derives its length. Use `Outgoing::encode` with a writable buffer or
+   `write_frame` with an asynchronous sink. Flush explicitly. Output clears
+   unused standard flags, reserved bits and padding. Extension writers
+   define their own flags.
+
+The codec ignores deprecated priority signals after checking the layout
+and rejecting self-dependencies. It maintains no priority tree. DATA exposes
+the application bytes separately from the full flow-controlled length in
+the header. Field block fragments stay compressed. HPACK, Huffman coding,
+prefix integers and HTTP semantics are outside this crate.
+
+## Settings and extensions
+
+Apply `Settings::iter` in wire order, including repeated parameters.
+Unclaimed settings are skipped. Unknown error codes keep their numeric value.
+Unknown frames retain their header and are discarded in bounded chunks.
+
+`Codec::new(Role::Server).with(ExtendedConnect)` claims
+[SETTINGS_ENABLE_CONNECT_PROTOCOL](https://www.rfc-editor.org/rfc/rfc8441.html#section-3)
+(identifier 8) and validates values 0 and 1. Support starts disabled.
+Selecting the part sends nothing. Use `ExtendedConnect::setting(true)` to
+advertise support explicitly. A client can use Extended CONNECT only after
+the server advertises 1. A server ignores the client's advertisement.
+The encoder rejects withdrawal within a frame. The connection must prevent
+a later frame from withdrawing support.
+
+## Safety boundaries
+
+- Length checks precede payload reads. Known frames use caller-provided
+  storage. On a capacity error, retry `read_payload` with the returned
+  header and enough space. SETTINGS iteration needs no per-entry allocation.
+- `Ok(None)` means EOF before any header byte. Truncation, transport
+  failure and cancellation can leave a committed prefix. Discard the
+  connection if the boundary is lost. A rejected complete payload carries
+  its error code and connection or stream scope. Even after a stream reset,
+  process compressed field blocks to keep compression state synchronized.
+- The connection layer owns stream state, ID allocation, acknowledgements,
+  window accounting and scheduling. It must bound aggregate buffering,
+  field block bytes and consecutive CONTINUATION frames, and rate-limit
+  rapid resets, empty frames and control traffic. A per-frame size limit
+  alone cannot bound connection resource use. Treat GOAWAY diagnostics
+  as untrusted data.
+
+## Development
+
+Install rustup, Bash and Python 3.11 or later. From the repository root run
+
+```sh
+./scripts/check.sh
+```
+
+The pinned nightly includes rustfmt, Clippy and the `x86_64-unknown-none`
+target. Checks cover Git revisions in both Cargo metadata and the lockfile,
+formatting, tests, documentation, lints and bare-metal builds.
+
+## License
+
+Software and code examples are available under [Apache-2.0](LICENSE-APACHE)
+or [MIT](LICENSE-MIT), at your option. Explanatory documentation is licensed
+under [CC BY 4.0](LICENSE-CC-BY). Contributors retain copyright in their
+contributions. These licenses grant no trademark rights to project names or logos.
