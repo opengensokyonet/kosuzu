@@ -1,8 +1,9 @@
 # kosuzu
 
-HTTP/2 framing for the Open Gensokyo Network. The unpublished
-[`kosuzu_wire`](crates/kosuzu_wire/src/lib.rs) crate uses `no_std` with
-`alloc` and forbids unsafe Rust.
+HTTP/2 framing and header compression for the Open Gensokyo Network.
+Both [`kosuzu_wire`](crates/kosuzu_wire/src/lib.rs) and
+[`kosuzu_hpack`](crates/kosuzu_hpack/src/lib.rs) use `no_std` with
+`alloc` and forbid unsafe Rust. Neither crate is published.
 
 ## Reading and writing frames
 
@@ -32,8 +33,33 @@ ten standard frames, six settings and error codes of
 The codec ignores deprecated priority signals after checking the layout
 and rejecting self-dependencies. It maintains no priority tree. DATA exposes
 the application bytes separately from the full flow-controlled length in
-the header. Field block fragments stay compressed. HPACK, Huffman coding,
-prefix integers and HTTP semantics are outside this crate.
+the header. Field block fragments stay compressed.
+
+## Compressing field blocks
+
+[`kosuzu_hpack`](crates/kosuzu_hpack/src/lib.rs) implements
+[RFC 7541](https://www.rfc-editor.org/rfc/rfc7541.html) with prefixed
+integers and Huffman coding from `iku_field_coding`. Keep one
+`Encoder::new(4096)` and one `Decoder::new(4096, max_header_list_size)`
+per HTTP/2 connection. Process blocks in wire order across all streams.
+
+- Give `Decoder::decode` one complete block as a possibly segmented
+  `bytes::Buf`. Consume the iterator to completion. It yields raw name
+  and value bytes in order for subsequent HTTP validation. Charge each
+  occurrence its decoded name and value lengths plus 32 octets.
+  `set_max_field_size` adds a per-field limit. A hard limit violation,
+  malformed block or unread suffix invalidates the context. Close the
+  connection if decoding cannot finish.
+- Pass borrowed fields with `iku_semantics::field::FieldIndexing` to
+  `Encoder::encode`. Preserve `Never` when forwarding. `NoInsert` permits
+  reuse of an existing entry. Huffman coding defaults to shorter payloads
+  only. An undersized `bytes::BufMut` leaves both output and encoder
+  unchanged, so the whole block can be retried.
+- Apply `SETTINGS_HEADER_TABLE_SIZE` using `set_max_protocol_table_size`
+  on the encoder when acknowledging peer settings and on the decoder
+  when receiving the acknowledgement of local settings. Use
+  `Encoder::set_max_table_size` to select a capacity within the limit.
+  The next block carries any required minimum and final sizes.
 
 ## Settings and extensions
 
@@ -84,4 +110,6 @@ formatting, tests, documentation, lints and bare-metal builds.
 Software and code examples are available under [Apache-2.0](LICENSE-APACHE)
 or [MIT](LICENSE-MIT), at your option. Explanatory documentation is licensed
 under [CC BY 4.0](LICENSE-CC-BY). Contributors retain copyright in their
-contributions. These licenses grant no trademark rights to project names or logos.
+contributions. The HPACK static table and examples carry the
+[RFC 7541 notice](crates/kosuzu_hpack/LICENSE-RFC7541). These licenses grant
+no trademark rights to project names or logos.

@@ -23,21 +23,36 @@ for name, spec in manifest["workspace"]["dependencies"].items():
         errors.append(f"{url}: inconsistent workspace revisions")
     declared[name] = source
 
-metadata = json.loads(Path(sys.argv[1]).read_text())["packages"]
+graph = json.loads(Path(sys.argv[1]).read_text())
+metadata = graph["packages"]
 locked = tomllib.loads((root / "Cargo.lock").read_text())["package"]
+# Require every declared workspace Git dependency and every resolved
+# transitive Git package to match the exact pinned revisions in both views.
+git_packages = {
+    (package["name"], package["version"], package["source"])
+    for package in metadata + locked
+    if (package.get("source") or "").startswith("git+")
+}
 for label, packages in [("metadata", metadata), ("lockfile", locked)]:
     found = set()
+    resolved = set()
     for package in packages:
         name = package["name"]
         source = package.get("source") or ""
-        if source.startswith("git+") and source not in sources.values():
-            errors.append(f"{label}: {name}: unexpected source {source}")
+        if source.startswith("git+"):
+            resolved.add((name, package["version"], source))
+            if source not in sources.values():
+                errors.append(f"{label}: {name}: unexpected source {source}")
         if name in declared:
             if declared[name] != source:
                 errors.append(f"{label}: {name}: expected {declared[name]}, found {source}")
             found.add(name)
     for name in sorted(declared.keys() - found):
         errors.append(f"{label}: missing {name}")
+    for name, version, source in sorted(git_packages - resolved):
+        errors.append(f"{label}: missing {name} {version} from {source}")
+    for source in sorted(set(sources.values()) - {s for _, _, s in resolved}):
+        errors.append(f"{label}: missing revision {source}")
 if errors:
     sys.exit("\n".join(errors))
-print(f"git sources ok: {', '.join(sorted(declared))}")
+print(f"git sources ok: {', '.join(sorted({name for name, _, _ in git_packages}))}")

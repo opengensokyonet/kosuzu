@@ -2,8 +2,8 @@
 # Runs every check of this repository. Keep going after a failure and exit 1 at the end.
 #
 # Items:
-#   git sources     cargo fetch --locked; every git dependency declared in Cargo.toml is locked
-#                   at exactly its declared rev (scripts/check_git_sources.py)
+#   git sources     cargo fetch --locked; check all declared revisions and resolved Git packages
+#                   in metadata and Cargo.lock (scripts/check_git_sources.py)
 #   fmt             cargo fmt --all --check
 #   clippy          workspace, all targets, default features and --all-features, -D warnings
 #   test            workspace --all-targets, default features and --all-features

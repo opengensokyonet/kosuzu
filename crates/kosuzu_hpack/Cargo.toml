@@ -1,0 +1,13 @@
+[package]
+name = "kosuzu_hpack"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "HPACK header block compression for HTTP/2 in no_std"
+
+[dependencies]
+bytes.workspace = true
+iku_field_coding.workspace = true
+iku_semantics.workspace = true
+snafu.workspace = true
