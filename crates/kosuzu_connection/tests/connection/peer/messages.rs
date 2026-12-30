@@ -1,4 +1,10 @@
 use super::*;
+use iku_pseudo_headers::ReadPseudoHeaderError;
+use iku_semantics::{
+    head::IntoPlain,
+    token::{Token, TokenError},
+};
+use nitori_driver::nitori_hetero::sum;
 use std::error::Error;
 
 fn connect() -> Vec<Field> {
@@ -41,7 +47,50 @@ fn connect_forms_allow_data_but_never_request_trailers() {
     }
 }
 #[test]
-fn incoming_connect_trailers_are_stream_errors_before_a_response() {
+fn extended_connect_rejects_invalid_tokens_before_committing_headers() {
+    let (mut c, mut s) = pair(extended_connect::Part::default());
+    let mut stream = run(c.handle.open_request()).unwrap();
+    for protocol in ["websocket/13", ""] {
+        let q = extended_with_protocol(protocol);
+        let error = run(stream.send.send_headers(&q, false)).unwrap_err();
+        let SendHeadersError::Message {
+            source: MessageError::ExtendedPseudo { source: pseudo },
+        } = error
+        else {
+            panic!("unexpected error for {protocol:?}: {error:?}")
+        };
+        let ReadPseudoHeaderError::InvalidValue {
+            line: 4,
+            name: b":protocol",
+            source,
+        } = pseudo
+        else {
+            panic!("unexpected pseudo-header error for {protocol:?}: {pseudo:?}")
+        };
+        let token = sum::get::<TokenError, _, _>(source.as_sum()).unwrap();
+        match (protocol, token) {
+            ("websocket/13", TokenError::InvalidCharacter { source }) => {
+                assert_eq!(source.byte(), b'/');
+                assert_eq!(source.index(), 9);
+            }
+            ("", TokenError::Empty) => {}
+            _ => panic!("unexpected token error for {protocol:?}: {token:?}"),
+        }
+    }
+    let q = extended_with_protocol("ogn-relay");
+    run(stream.send.send_headers(&q, false)).unwrap();
+    pump(&mut c, &mut s);
+    let mut peer = run(s.handle.accept_request()).unwrap();
+    let Control::Extended(connect) = headers(&mut peer.receive).control else {
+        panic!("missing extended CONNECT")
+    };
+    assert_eq!(
+        connect.into_plain().protocol,
+        Token::from_static("ogn-relay").unwrap()
+    );
+}
+
+fn extended_server() -> Side<extended_connect::Part> {
     let mut s = Side::new(
         Role::Server,
         extended_connect::Part::default(),
@@ -52,6 +101,37 @@ fn incoming_connect_trailers_are_stream_errors_before_a_response() {
     s.feed(&frame(T::SETTINGS, 0, 0, &[]));
     s.drain();
     s.bytes();
+    s
+}
+
+#[test]
+fn incoming_versioned_protocol_resets_only_its_stream() {
+    let mut s = extended_server();
+    let invalid = extended_with_protocol("websocket/13");
+    s.feed(&frame(T::HEADERS, END_HEADERS, 1, &block(&invalid)));
+    s.drain();
+    assert_eq!(
+        s.bytes(),
+        frame(
+            T::RST_STREAM,
+            0,
+            1,
+            &Code::PROTOCOL_ERROR.get().to_be_bytes()
+        )
+    );
+    s.feed(&frame(T::HEADERS, END_HEADERS, 3, &block(&extended())));
+    s.drain();
+    let mut stream = run(s.handle.accept_request()).unwrap();
+    assert_eq!(stream.receive.id().get(), 3);
+    assert!(matches!(
+        headers(&mut stream.receive).control,
+        Control::Extended(_)
+    ));
+}
+
+#[test]
+fn incoming_connect_trailers_are_stream_errors_before_a_response() {
+    let mut s = extended_server();
     for (id, q) in [(1, connect()), (3, extended())] {
         s.feed(&frame(T::HEADERS, END_HEADERS, id, &block(&q)));
         s.drain();

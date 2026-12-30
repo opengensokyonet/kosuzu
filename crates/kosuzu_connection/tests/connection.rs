@@ -55,8 +55,11 @@ fn status(code: &'static str) -> [Field; 1] {
     [field(":status", code)]
 }
 fn extended() -> Vec<Field> {
+    extended_with_protocol("websocket")
+}
+fn extended_with_protocol(protocol: &'static str) -> Vec<Field> {
     let mut q = request("CONNECT");
-    q.push(field(":protocol", "websocket"));
+    q.push(field(":protocol", protocol));
     q
 }
 #[derive(Default)]
@@ -354,10 +357,10 @@ fn extended_tunnel_is_negotiated_and_duplex() {
     run(stream.send.send_headers(&extended(), false)).unwrap();
     pump(&mut c, &mut s);
     let mut peer = run(s.handle.accept_request()).unwrap();
-    assert!(matches!(
-        headers(&mut peer.receive).control,
-        Control::Extended(_)
-    ));
+    let Control::Extended(connect) = headers(&mut peer.receive).control else {
+        panic!("missing extended CONNECT")
+    };
+    assert_eq!(connect.protocol.value.as_bytes(), b"websocket");
     run(peer.send.send_headers(&status("200"), false)).unwrap();
     pump(&mut c, &mut s);
     headers(&mut stream.receive);

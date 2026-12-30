@@ -1,5 +1,5 @@
 use super::{field, join, memory::Pipe, pair, run, tls};
-use iku_semantics::{head::RequestControl, method::Method, protocol::Protocol};
+use iku_semantics::{head::RequestControl, method::Method, token::Token};
 use kosuzu_connection::*;
 use kosuzu_hpack::Field;
 use kosuzu_wire::{Codec, ErrorCode, Payload, Role, StreamId};
@@ -270,7 +270,7 @@ fn authenticated_duplex_tunnel_and_get() {
             };
             assert_eq!(
                 connect.protocol.value,
-                Protocol::from_static("webtransport").unwrap()
+                Token::from_static("webtransport").unwrap()
             );
             let status = [field(":status", "200")];
             tunnel.send.send_headers(&status, false).await.unwrap();
