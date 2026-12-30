@@ -54,6 +54,7 @@
 extern crate alloc;
 
 mod driver;
+pub mod h2c;
 mod handles;
 mod message;
 mod state;

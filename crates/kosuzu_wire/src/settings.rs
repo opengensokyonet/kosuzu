@@ -168,22 +168,20 @@ impl SettingError {
 /// every recognized occurrence, including duplicates.
 #[derive(Debug, Clone, Copy)]
 pub struct Settings<'a> {
-    bytes: &'a [u8],
+    bytes: &'a [[u8; 6]],
     registry: &'static Registry,
 }
-fn entries(bytes: &[u8]) -> impl Iterator<Item = Setting> {
-    bytes
-        .as_chunks::<6>()
-        .0
-        .iter()
-        .map(|p| p.as_slice())
-        .map(|mut pair| Setting {
-            id: SettingId(pair.get_u16()),
-            value: pair.get_u32(),
-        })
+fn entries(bytes: &[[u8; 6]]) -> impl Iterator<Item = Setting> {
+    bytes.iter().map(|p| p.as_slice()).map(|mut pair| Setting {
+        id: SettingId(pair.get_u16()),
+        value: pair.get_u32(),
+    })
 }
 impl<'a> Settings<'a> {
-    pub(crate) fn parse<P: Part>(bytes: &'a [u8], sender: Role) -> Result<Self, SettingError> {
+    /// Validate individual parameters from complete six-octet entries.
+    /// The enclosing protocol checks the payload length and applies the
+    /// entries in order, including rules that depend on earlier values.
+    pub fn from_entries<P: Part>(bytes: &'a [[u8; 6]], sender: Role) -> Result<Self, SettingError> {
         let registry = &P::SETTINGS;
         for setting in entries(bytes) {
             let value = setting.value;

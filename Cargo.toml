@@ -23,3 +23,7 @@ iku_pseudo_headers = { version = "0.0.0", git = "https://github.com/opengensokyo
 iku_pseudo_headers_extended_connect = { version = "0.0.0", git = "https://github.com/opengensokyonet/iku", rev = "21de8b57a23c5cb08bcc68b5a2acaf45860c613e", default-features = false }
 iku_semantics_extended_connect = { version = "0.0.0", git = "https://github.com/opengensokyonet/iku", rev = "21de8b57a23c5cb08bcc68b5a2acaf45860c613e", default-features = false }
 iku_uri = { version = "0.0.0", git = "https://github.com/opengensokyonet/iku", rev = "21de8b57a23c5cb08bcc68b5a2acaf45860c613e", default-features = false }
+kasen_handshake = { version = "0.0.0", git = "https://github.com/opengensokyonet/kasen", rev = "764450ea05aae350095bc8857f5773e3f20b2863", default-features = false }
+kasen_record = { version = "0.0.0", git = "https://github.com/opengensokyonet/kasen", rev = "764450ea05aae350095bc8857f5773e3f20b2863", default-features = false }
+nitori_crypto = { version = "0.0.0", git = "https://github.com/opengensokyonet/nitori", rev = "8e55881480756ffbbaeb5981f125385591b4b219", default-features = false }
+nitori_crypto_aws_lc = { version = "0.0.0", git = "https://github.com/opengensokyonet/nitori", rev = "8e55881480756ffbbaeb5981f125385591b4b219", default-features = false }

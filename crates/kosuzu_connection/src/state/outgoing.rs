@@ -32,8 +32,7 @@ fn frame<P: Part>(
         .encode(out)
         .expect("growable frame output");
 }
-pub(crate) fn initial<P: Part>(role: Role, part: P) -> Bytes {
-    let mut out = Vec::new();
+pub(crate) fn settings_payload(role: Role, enabled: bool) -> Vec<u8> {
     let mut settings = Vec::new();
     for setting in [
         Setting {
@@ -48,17 +47,24 @@ pub(crate) fn initial<P: Part>(role: Role, part: P) -> Bytes {
         setting.encode(&mut settings).expect("growable settings")
     }
     if role == Role::Client {
-        out.extend_from_slice(kosuzu_wire::CLIENT_CONNECTION_PREFACE);
         Setting {
             id: Id::ENABLE_PUSH,
             value: 0,
         }
         .encode(&mut settings)
         .expect("growable settings")
-    } else if P::EXTENDED && part.enabled() {
+    } else if enabled {
         ExtendedConnect::setting(true)
             .encode(&mut settings)
             .expect("growable settings")
+    }
+    settings
+}
+pub(crate) fn initial<P: Part>(role: Role, part: P) -> Bytes {
+    let settings = settings_payload(role, P::EXTENDED && part.enabled());
+    let mut out = Vec::new();
+    if role == Role::Client {
+        out.extend_from_slice(kosuzu_wire::CLIENT_CONNECTION_PREFACE);
     }
     frame::<P>(
         &mut out,
@@ -109,6 +115,7 @@ impl State {
     }
     pub fn drained(&self) -> bool {
         self.draining.is_some()
+            && !self.upgrade_pending
             && self.controls.is_empty()
             && self
                 .streams

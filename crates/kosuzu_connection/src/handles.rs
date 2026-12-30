@@ -216,6 +216,14 @@ impl<S: SharedConnection> ConnectionHandle<S> {
             },
         }
     }
+    /// Claim stream 1 of a [legacy upgrade](crate::h2c) once across all
+    /// handle clones. The client can only receive the response. The server
+    /// can only send it. The request was already handled by HTTP/1.1.
+    /// Returns None on ordinary connections or after the first claim.
+    pub fn take_upgrade_stream(&self) -> Option<Request<S>> {
+        let id = self.shared.with(|d| d.upgrade.take())?;
+        Some(self.stream(id))
+    }
     /// Reserve the next client ID. Initial headers are scheduled in ID
     /// order. Send or cancel older reservations to let later ones start.
     pub async fn open_request(&self) -> Result<Request<S>, OpenRequestError> {
@@ -225,7 +233,8 @@ impl<S: SharedConnection> ConnectionHandle<S> {
     pub async fn accept_request(&self) -> Result<Request<S>, AcceptRequestError> {
         Ok(self.stream(wait(&self.shared, State::accept).await?))
     }
-    /// Wait for the peer preface, including its settings.
+    /// Wait for peer settings. On an upgraded server the HTTP2-Settings
+    /// field is effective immediately, before the client's wire preface.
     pub async fn peer_settings(&self) -> Result<PeerSettings, WaitError> {
         if let Some(peer) = self.settings() {
             return Ok(peer);

@@ -50,10 +50,7 @@ impl NodeKind for Root {
     type Children = List![];
     type Start = Start;
 }
-struct Start {
-    role: Role,
-    enabled: bool,
-}
+struct Start(Option<State>);
 #[derive(Numbered)]
 struct Http;
 part! {
@@ -72,7 +69,7 @@ impl<L: PartList<L>> Build<Http, L, Root> for Protocol {
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, P>,
     ) -> Self {
-        Self(State::new(start.role, start.enabled))
+        Self(start.0.take().expect("one HTTP component per root"))
     }
 }
 #[export_needs]
@@ -108,6 +105,7 @@ pub struct ConnectionDriver<I, P: Selection = ()> {
     part: P,
     tree: Option<Driver<Http2>>,
     pub(crate) summary: Summary,
+    pub(crate) upgrade: Option<kosuzu_wire::StreamId>,
     waiters: Waiters,
     pub(crate) completed: crate::state::Completed,
 }
@@ -121,13 +119,28 @@ impl<I, P: Selection> ConnectionDriver<I, P> {
     /// Install a static protocol part before sending the preface.
     pub fn with_part(role: Role, io: I, part: P) -> Self {
         let enabled = P::EXTENDED && part.enabled();
-        let tree = Driver::new(StoppedClock, Start { role, enabled }, list![()], 0);
+        Self::from_state(io, part, State::new(role, enabled), None)
+    }
+    pub(crate) fn from_state(
+        io: I,
+        part: P,
+        state: State,
+        upgrade: Option<kosuzu_wire::StreamId>,
+    ) -> Self {
+        let role = if state.client() {
+            Role::Client
+        } else {
+            Role::Server
+        };
+        let summary = state.summary;
+        let tree = Driver::new(StoppedClock, Start(Some(state)), list![()], 0);
         Self {
             io: Some(io),
             role,
             part,
             tree: Some(tree),
-            summary: Summary::default(),
+            summary,
+            upgrade,
             waiters: Waiters::default(),
             completed: BTreeMap::new(),
         }

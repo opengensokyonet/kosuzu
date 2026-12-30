@@ -12,9 +12,9 @@ use kosuzu_hpack::{Decoder, Encoder, Field};
 use kosuzu_wire::{ErrorCode as Code, FrameType as T, MaxFrameSize, Role, StreamId};
 mod incoming;
 mod outgoing;
-pub(crate) use incoming::Input;
 pub use incoming::ProtocolError;
-pub(crate) use outgoing::{Commit, Output, initial};
+pub(crate) use incoming::{Input, Withdrawn};
+pub(crate) use outgoing::{Commit, Output, initial, settings_payload};
 pub(crate) const WINDOW: i64 = 65535;
 const MAX: i64 = 0x7fff_ffff;
 const BUDGET: usize = 1024 * 1024;
@@ -207,6 +207,9 @@ pub(crate) struct State {
     pub failure: Option<ProtocolError>,
     pub enabled: bool,
     pub advertised: bool,
+    // The upgraded request can complete before the wire SETTINGS arrive.
+    // HTTP2-Settings alone cannot finish the connection preface.
+    upgrade_pending: bool,
     acknowledged: bool,
     controls: VecDeque<ControlFrame>,
     cursor: StreamId,
@@ -220,6 +223,9 @@ pub(crate) struct State {
 }
 impl State {
     pub fn new(role: Role, enabled: bool) -> Self {
+        Self::with_encoder(role, enabled, Encoder::new(4096))
+    }
+    pub fn with_encoder(role: Role, enabled: bool, encoder: Encoder) -> Self {
         Self {
             role,
             summary: Summary::default(),
@@ -236,17 +242,32 @@ impl State {
             failure: None,
             enabled,
             advertised: false,
+            upgrade_pending: false,
             acknowledged: false,
             controls: VecDeque::new(),
             cursor: ZERO,
             send: WINDOW,
             recv: WINDOW,
             buffered: 0,
-            encoder: Encoder::new(4096),
+            encoder,
             decoder: Decoder::new(4096, LIST),
             block: None,
             bursts: Bursts::default(),
         }
+    }
+    pub fn upgrade(&mut self, method: crate::message::MethodClass) -> StreamId {
+        // The entire request, including any body, passed over HTTP/1.1.
+        let id = self.next.expect("fresh connection starts at stream one");
+        let mut stream = Stream::new(self.peer(), self.client());
+        stream.started = true;
+        stream.dispatched = true;
+        stream.message.request = Phase::Closed;
+        stream.message.method = method;
+        self.streams.insert(id, stream);
+        self.upgrade_pending = true;
+        self.highest = id;
+        self.next = id.checked_next();
+        id
     }
     pub fn client(&self) -> bool {
         self.role == Role::Client

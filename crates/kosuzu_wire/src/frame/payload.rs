@@ -245,8 +245,9 @@ fn parse_fields<P: Part>(
         }
         T::SETTINGS => {
             ensure!(flags & ACK == 0 || length == 0, AckPayloadSnafu);
-            ensure!(length.is_multiple_of(6), PartialSettingSnafu);
-            Payload::Settings(Settings::parse::<P>(body, sender).context(SettingSnafu)?)
+            let (entries, remainder) = body.as_chunks::<6>();
+            ensure!(remainder.is_empty(), PartialSettingSnafu);
+            Payload::Settings(Settings::from_entries::<P>(entries, sender).context(SettingSnafu)?)
         }
         T::PING => {
             exact(8)?;

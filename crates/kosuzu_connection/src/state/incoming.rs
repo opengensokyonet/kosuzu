@@ -4,7 +4,7 @@ use kosuzu_wire::{
     Codec, FrameHeader, Payload, Preface, Scope,
     flags::*,
     frame::{DecodeError, ViolationError},
-    settings::{SettingId as Id, Settings},
+    settings::{Setting, SettingId as Id, Settings},
 };
 use snafu::{ResultExt, Snafu};
 
@@ -139,7 +139,7 @@ impl Input {
             && self.bytes.is_empty()
             && self.skip == 0
             && s.block.is_none()
-            && s.summary.peer.is_some()
+            && !s.awaiting_preface()
     }
     pub fn feed<P: Part>(&mut self, s: &mut State, mut input: &[u8]) -> Result<()> {
         if let Some(preface) = &mut self.preface {
@@ -165,8 +165,8 @@ impl Input {
             if self.header.is_none() {
                 let h = FrameHeader::decode(&mut self.bytes.as_slice(), MaxFrameSize::MIN)
                     .context(HeaderSnafu)?;
-                if s.summary.peer.is_none() {
-                    h.check_initial_settings().context(InitialSnafu)?
+                if s.awaiting_preface() {
+                    h.check_initial_settings().context(InitialSnafu)?;
                 }
                 match &s.block {
                     Some(b) if h.kind() != T::CONTINUATION || h.stream_id() != b.id => {
@@ -236,7 +236,43 @@ impl Input {
         Ok(())
     }
 }
+pub(crate) struct Withdrawn;
+
+impl PeerSettings {
+    // Apply validated parameters in order, preserving intermediate HPACK
+    // reductions and RFC 8441's prohibition on withdrawing an advertisement.
+    pub(crate) fn apply(
+        &mut self,
+        setting: Setting,
+        encoder: &mut Encoder,
+    ) -> core::result::Result<(), Withdrawn> {
+        let v = setting.value;
+        match setting.id {
+            Id::INITIAL_WINDOW_SIZE => self.initial_window_size = v,
+            Id::MAX_FRAME_SIZE => {
+                self.max_frame_size = MaxFrameSize::new(v).expect("validated setting")
+            }
+            Id::MAX_CONCURRENT_STREAMS => self.max_concurrent_streams = v,
+            Id::MAX_HEADER_LIST_SIZE => self.max_header_list_size = v,
+            Id::HEADER_TABLE_SIZE => {
+                self.header_table_size = v;
+                encoder.set_max_protocol_table_size(v.min(4096))
+            }
+            Id::ENABLE_CONNECT_PROTOCOL => {
+                if v == 0 && self.enable_connect_protocol {
+                    return Err(Withdrawn);
+                }
+                self.enable_connect_protocol = v == 1;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
 impl State {
+    fn awaiting_preface(&self) -> bool {
+        self.upgrade_pending || self.summary.peer.is_none()
+    }
     // Charge protocol-induced resets separately from application cancellation.
     fn reject(&mut self, id: StreamId, code: Code) -> Result<()> {
         self.bursts.reset()?;
@@ -269,7 +305,12 @@ impl State {
                 }
                 self.acknowledged = true;
             }
-            Payload::Settings(settings) => self.settings(settings)?,
+            Payload::Settings(settings) => {
+                self.settings(settings)?;
+                self.upgrade_pending = false;
+                self.changed = true;
+                self.control(T::SETTINGS, ACK, ZERO, &[]);
+            }
             Payload::Ping(nonce) if !ack => self.control(T::PING, ACK, ZERO, &nonce),
             Payload::Ping(nonce) => {
                 if self.ping == Some(nonce) {
@@ -370,41 +411,22 @@ impl State {
     }
     fn settings(&mut self, settings: Settings<'_>) -> Result<()> {
         let mut peer = self.peer();
+        let req = self.client();
         for setting in settings.iter() {
-            let v = setting.value;
-            match setting.id {
-                Id::INITIAL_WINDOW_SIZE => {
-                    let delta = i64::from(v) - i64::from(peer.initial_window_size);
-                    let req = self.client();
-                    for s in self.streams.values_mut().filter(|s| s.send_open(req)) {
-                        s.send += delta;
-                        if s.send > MAX {
-                            return Err(ProtocolError::InitialWindow);
-                        }
+            let previous = peer.initial_window_size;
+            peer.apply(setting, &mut self.encoder)
+                .map_err(|Withdrawn| ProtocolError::Withdrawn)?;
+            if peer.initial_window_size != previous {
+                let delta = i64::from(peer.initial_window_size) - i64::from(previous);
+                for s in self.streams.values_mut().filter(|s| s.send_open(req)) {
+                    s.send += delta;
+                    if s.send > MAX {
+                        return Err(ProtocolError::InitialWindow);
                     }
-                    peer.initial_window_size = v;
                 }
-                Id::MAX_FRAME_SIZE => {
-                    peer.max_frame_size = MaxFrameSize::new(v).expect("validated setting")
-                }
-                Id::MAX_CONCURRENT_STREAMS => peer.max_concurrent_streams = v,
-                Id::MAX_HEADER_LIST_SIZE => peer.max_header_list_size = v,
-                Id::HEADER_TABLE_SIZE => {
-                    peer.header_table_size = v;
-                    self.encoder.set_max_protocol_table_size(v.min(4096))
-                }
-                Id::ENABLE_CONNECT_PROTOCOL => {
-                    if v == 0 && peer.enable_connect_protocol {
-                        return Err(ProtocolError::Withdrawn);
-                    }
-                    peer.enable_connect_protocol = v == 1;
-                }
-                _ => {}
             }
         }
         self.summary.peer = Some(peer);
-        self.changed = true;
-        self.control(T::SETTINGS, ACK, ZERO, &[]);
         Ok(())
     }
     fn headers(&mut self, b: Block) -> Result<()> {

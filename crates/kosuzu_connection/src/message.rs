@@ -357,6 +357,17 @@ pub(crate) enum MethodClass {
     Connect,
     Other,
 }
+impl MethodClass {
+    pub fn of(method: &Method) -> Self {
+        if method == &Method::HEAD {
+            Self::Head
+        } else if method == &Method::CONNECT {
+            Self::Connect
+        } else {
+            Self::Other
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Phase {
     Request,
@@ -445,8 +456,7 @@ impl Message {
             Phase::Request => {
                 let control = request(pseudo, &fields, enabled)?;
                 self.method = match &control {
-                    Control::Request(c) if c.method() == &Method::HEAD => MethodClass::Head,
-                    Control::Request(c) if c.method() != &Method::CONNECT => MethodClass::Other,
+                    Control::Request(c) => MethodClass::of(c.method()),
                     _ => MethodClass::Connect,
                 };
                 ensure!(

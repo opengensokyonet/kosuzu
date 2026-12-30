@@ -26,6 +26,27 @@ A clean read EOF stops new requests and allows pending responses to
 flush. If DATA still needs credit that can no longer arrive, the driver
 reports `DriveError::CreditAtEof` with the affected stream ID.
 
+### TLS and legacy upgrades
+
+After TLS negotiates ALPN `h2`, pass the TLS stream directly to the
+driver. To send TLS `close_notify`, pass `&mut stream`, finish the driver
+and release its handles, then call `stream.shutdown().await` on the TLS
+stream. HTTP/2 drain can finish before a reciprocal GOAWAY arrives.
+The [TLS loopback tests](crates/kosuzu_connection/tests/https2/exchange.rs)
+show both shutdown orders and an authenticated Extended CONNECT tunnel.
+
+For peers using the legacy [HTTP/1.1 upgrade](https://www.rfc-editor.org/rfc/rfc7540#section-3.2),
+use [`h2c`](crates/kosuzu_connection/src/h2c.rs). The HTTP/1.1 layer
+finishes the request and the 101 exchange, preserving any read-ahead.
+Use `h2c::client_settings()` for the client's HTTP2-Settings payload.
+Check the non-CONNECT method with `h2c::UpgradeMethod::try_from(&method)`.
+Before sending 101, the server must validate the single base64url-decoded
+field with `h2c::ServerSettings::decode(bytes, part)`. On rejection the
+server retains the IO and can continue with HTTP/1.1. After 101, call
+`h2c::server(io, method, settings)` or `h2c::client(io, method, part)`. Claim
+stream 1 with `handle.take_upgrade_stream()` for the response. The
+first new request uses stream 3.
+
 ## Reading and writing frames
 
 The codec covers the connection preface, frame format, stream identifiers,
@@ -116,7 +137,10 @@ a later frame from withdrawing support.
 
 ## Development
 
-Install rustup, Bash and Python 3.11 or later. From the repository root run
+Install rustup, Bash, Python 3.11 or later and curl with TLS 1.3 and
+HTTP/2 support. The HTTPS test binds a TCP listener on IPv4 loopback.
+Its certificates and keys are public test fixtures only.
+From the repository root run
 
 ```sh
 ./scripts/check.sh

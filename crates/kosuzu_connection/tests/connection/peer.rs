@@ -533,4 +533,5 @@ fn failing_to_negotiate_extension_leaves_stream_retryable() {
 mod closure;
 mod limits;
 mod messages;
+mod upgrade;
 mod waiters;

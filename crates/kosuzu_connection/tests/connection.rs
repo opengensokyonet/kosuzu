@@ -173,7 +173,10 @@ impl<P: Part> Side<P> {
             output: output.clone(),
             panic: false,
         };
-        let cell = Rc::new(RefCell::new(ConnectionDriver::with_part(role, io, part)));
+        Self::attach(ConnectionDriver::with_part(role, io, part), input, output)
+    }
+    fn attach(driver: ConnectionDriver<Memory, P>, input: Link, output: Link) -> Self {
+        let cell = Rc::new(RefCell::new(driver));
         Self {
             driver: SharedConnectionDriver::new(cell.clone()).unwrap(),
             handle: ConnectionHandle::new(cell),
