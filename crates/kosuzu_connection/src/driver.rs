@@ -192,8 +192,49 @@ struct Released {
 }
 impl Drop for Released {
     fn drop(&mut self) {
-        for (_, w) in mem::take(&mut self.wake) {
-            w.wake()
+        #[cfg(any(feature = "std", test))]
+        {
+            let unwinding = std::thread::panicking();
+            let mut first: Option<alloc::boxed::Box<dyn core::any::Any + Send>> = None;
+            let mut run = |step: &mut dyn FnMut()| {
+                if let Err(payload) = std::panic::catch_unwind(core::panic::AssertUnwindSafe(step))
+                {
+                    if !unwinding && first.is_none() {
+                        first = Some(payload);
+                    } else if let Err(nested) =
+                        std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| drop(payload)))
+                    {
+                        mem::forget(nested);
+                    }
+                }
+            };
+            for (_, w) in mem::take(&mut self.wake) {
+                let mut w = Some(w);
+                run(&mut || {
+                    if let Some(w) = w.take() {
+                        w.wake();
+                    }
+                });
+            }
+            if let Some(retired) = self.retired.take() {
+                let mut retired = Some(retired);
+                run(&mut || drop(retired.take()));
+            }
+            if let Some(tree) = self.tree.take() {
+                let mut tree = Some(tree);
+                run(&mut || drop(tree.take()));
+            }
+            let mut outer = Some(mem::take(&mut self.outer));
+            run(&mut || drop(outer.take()));
+            if let Some(payload) = first {
+                std::panic::resume_unwind(payload);
+            }
+        }
+        #[cfg(not(any(feature = "std", test)))]
+        {
+            for (_, w) in mem::take(&mut self.wake) {
+                w.wake()
+            }
         }
     }
 }

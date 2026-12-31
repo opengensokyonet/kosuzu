@@ -149,6 +149,8 @@
 )]
 #![feature(impl_trait_in_assoc_type)]
 extern crate alloc;
+#[cfg(any(feature = "std", test))]
+extern crate std;
 
 mod driver;
 pub mod h2c;

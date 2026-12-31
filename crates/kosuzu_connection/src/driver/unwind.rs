@@ -1,4 +1,3 @@
-extern crate std;
 use super::*;
 use crate::ConnectionHandle;
 use alloc::{rc::Rc, sync::Arc, task::Wake};
@@ -123,4 +122,67 @@ fn a_task_panic_after_access_does_not_poison_the_connection() {
     assert!(catch_unwind(AssertUnwindSafe(|| h.send_goaway())).is_err());
     assert_eq!(h.end(), None);
     assert!(h.send_goaway().is_ok());
+}
+
+struct CountingWake(core::sync::atomic::AtomicUsize);
+impl Wake for CountingWake {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn a_panicking_waiter_does_not_starve_later_waiters_and_rethrows_first() {
+    let s = Rc::new(RefCell::new(ConnectionDriver::new(Role::Server, ())));
+    let h = ConnectionHandle::new(s.clone());
+    let mut first = pin!(h.accept_request());
+    let mut second = pin!(h.accept_request());
+    let count = Arc::new(CountingWake(core::sync::atomic::AtomicUsize::new(0)));
+    assert!(
+        first
+            .as_mut()
+            .poll(&mut Context::from_waker(&Arc::new(PanickingWake).into()))
+            .is_pending()
+    );
+    assert!(
+        second
+            .as_mut()
+            .poll(&mut Context::from_waker(&count.clone().into()))
+            .is_pending()
+    );
+    assert!(catch_unwind(AssertUnwindSafe(|| h.send_goaway())).is_err());
+    assert_eq!(count.0.load(core::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[test]
+fn panicking_waiter_during_unwind_does_not_abort_and_still_wakes_later_waiters() {
+    let s = Rc::new(RefCell::new(ConnectionDriver::new(Role::Server, ())));
+    let h = ConnectionHandle::new(s.clone());
+    let mut first = pin!(h.accept_request());
+    let mut second = pin!(h.accept_request());
+    let count = Arc::new(CountingWake(core::sync::atomic::AtomicUsize::new(0)));
+    assert!(
+        first
+            .as_mut()
+            .poll(&mut Context::from_waker(&Arc::new(PanickingWake).into()))
+            .is_pending()
+    );
+    assert!(
+        second
+            .as_mut()
+            .poll(&mut Context::from_waker(&count.clone().into()))
+            .is_pending()
+    );
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let _ = access::<_, _, ConnectionEndedError>(
+            &s,
+            |state| {
+                state.goaway();
+                Ok(())
+            },
+            |_, _, _| panic!("outer unwind"),
+        );
+    }));
+    assert!(outcome.is_err());
+    assert_eq!(count.0.load(core::sync::atomic::Ordering::Relaxed), 1);
 }
