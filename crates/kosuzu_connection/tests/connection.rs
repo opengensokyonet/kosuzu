@@ -160,8 +160,8 @@ impl Flush for Memory {
         Poll::Ready(Ok(()))
     }
 }
-type Cell<P = ()> = Rc<RefCell<ConnectionDriver<Memory, P>>>;
-type Driver<P = ()> = SharedConnectionDriver<Cell<P>>;
+type Cell<P = ()> = Rc<RefCell<Connection<Memory, P>>>;
+type Driver<P = ()> = ConnectionDriver<Cell<P>>;
 struct Side<P: Part = ()> {
     driver: Driver<P>,
     handle: ConnectionHandle<Cell<P>>,
@@ -176,13 +176,13 @@ impl<P: Part> Side<P> {
             output: output.clone(),
             panic: false,
         };
-        Self::attach(ConnectionDriver::with_part(role, io, part), input, output)
+        Self::attach(Connection::with_part(role, io, part), input, output)
     }
-    fn attach(driver: ConnectionDriver<Memory, P>, input: Link, output: Link) -> Self {
+    fn attach(driver: Connection<Memory, P>, input: Link, output: Link) -> Self {
         let cell = Rc::new(RefCell::new(driver));
         Self {
-            driver: SharedConnectionDriver::new(cell.clone()).unwrap(),
-            handle: ConnectionHandle::new(cell),
+            driver: ConnectionDriver::new(cell.clone()).unwrap(),
+            handle: ConnectionHandle::new(cell).unwrap(),
             signal: Arc::new(Signal(AtomicBool::new(true))),
             input,
             output,

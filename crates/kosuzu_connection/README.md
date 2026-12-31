@@ -8,29 +8,34 @@ Also re-exported as `kosuzu::connection` from the [`kosuzu`](https://docs.rs/kos
 
 ## Feature flags
 
-- `std` *(opt-in)*: enables `nitori_driver/std` and `nitori_sync/std` for a `Send` connection driver backed by `Arc<Mutex<_>>`. Without `std`, share `ConnectionDriver` in an `Rc<RefCell<_>>`.
+- `std` *(enabled by default)*: forwards standard library support to `bytes`, `snafu`, `nitori_call`, `nitori_io`, `nitori_driver`, and `nitori_sync`. This supports `Arc<Mutex<_>>` and isolates independent wakeups during unwinding. With default features disabled, share `Connection` in an `Rc<RefCell<_>>` or use `nitori_sync::Exclusive` for a single owner.
 
 ## Installation
 
-Default (`no_std + alloc`):
+Default (`std` enabled):
 
 ```toml
 [dependencies]
 kosuzu_connection = "0.1.0-alpha.1"
 ```
 
-With `std` enabled:
+For `no_std` with `alloc`:
 
 ```toml
 [dependencies]
-kosuzu_connection = { version = "0.1.0-alpha.1", features = ["std"] }
+kosuzu_connection = { version = "0.1.0-alpha.1", default-features = false }
 ```
 
 ## Overview
 
-- **`ConnectionDriver`, `SharedConnectionDriver`, & `ConnectionHandle`**: drive one duplex `nitori_io` stream with independent `ReceiveEnd` / `SendEnd` stream halves (`BidirectionalStream`).
+- **`Connection`, `ConnectionDriver`, & `ConnectionHandle`**: drive one duplex `nitori_io` stream with independent `ReceiveEnd` / `SendEnd` stream halves (`BidirectionalStream`).
 - **Extensions & upgrades**: `extended_connect::Part` enables RFC 8441 Extended CONNECT; `h2c` validates `HTTP2-Settings` and hands off stream 1 after an HTTP/1.1 `101 Switching Protocols` exchange.
 - **Bounded work**: server push is disabled, with built-in stream, header, flow-control, control-queue, and burst limits.
+
+Claim the driver before attaching application handles. Each connection has one
+polling owner for its entire lifetime. Dropping a live driver publishes
+`ConnectionEnd::DriverDropped` and wakes pending operations. Completed
+connections retain the last settings, shutdown notice and end summary.
 
 ## Quick start
 
@@ -38,7 +43,7 @@ kosuzu_connection = { version = "0.1.0-alpha.1", features = ["std"] }
 
 **Integration excerpt** — requires `kosuzu_connection = "0.1.0-alpha.1"`, `kosuzu_hpack = "0.1.0-alpha.1"`, `kosuzu_wire = "0.1.0-alpha.1"`, `iku_semantics = "0.1.0-alpha.1"`, `bytes = "1.12.1"`, and `tokio`, inside an async function with an accepted `kasen_record::TlsStream` (`tls`) that negotiated ALPN `h2`.
 
-Share a `ConnectionDriver` in an `Rc<RefCell<_>>` (or `Arc<Mutex<_>>` with the `std` feature) and poll `SharedConnectionDriver` concurrently with tasks holding cloned `ConnectionHandle`s (`tokio::try_join!`). Passing `&mut tls` lets you call `tls.shutdown().await?` once the driver and all handles drop. Note that `send_headers` expects owned `Field<Bytes>`, `req.method()` requires importing `iku_semantics::head::RequestControl`, and trailing headers arrive as `Event::Headers` with `Control::Trailers`:
+Share a `Connection` in an `Rc<RefCell<_>>` (or `Arc<Mutex<_>>` with the `std` feature) and poll `ConnectionDriver` concurrently with tasks holding cloned `ConnectionHandle`s (`tokio::try_join!`). Passing `&mut tls` lets you call `tls.shutdown().await?` once the driver and all handles drop. Note that `send_headers` expects owned `Field<Bytes>`, `req.method()` requires importing `iku_semantics::head::RequestControl`, and trailing headers arrive as `Event::Headers` with `Control::Trailers`:
 
 ```rust,ignore
 use std::{cell::RefCell, rc::Rc};
@@ -46,15 +51,15 @@ use std::{cell::RefCell, rc::Rc};
 use bytes::Bytes;
 use iku_semantics::{field::FieldIndexing, head::RequestControl as _};
 use kosuzu_connection::{
-    AcceptRequestError, ConnectionDriver, ConnectionHandle, Control, Event, SharedConnectionDriver,
+    AcceptRequestError, Connection, ConnectionHandle, Control, Event, ConnectionDriver,
 };
 use kosuzu_hpack::Field;
 use kosuzu_wire::Role;
 
 {
-    let shared = Rc::new(RefCell::new(ConnectionDriver::new(Role::Server, &mut tls)));
-    let driver = SharedConnectionDriver::new(shared.clone())?;
-    let handle = ConnectionHandle::new(shared);
+    let shared = Rc::new(RefCell::new(Connection::new(Role::Server, &mut tls)));
+    let driver = ConnectionDriver::new(shared.clone())?;
+    let handle = ConnectionHandle::new(shared)?;
 
     let drive = async move { Ok::<_, Box<dyn std::error::Error>>(driver.await?) };
     let serve = async move {

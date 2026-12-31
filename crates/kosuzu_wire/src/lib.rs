@@ -2,7 +2,7 @@
 //! ([RFC 9113]) with opt-in `SETTINGS` extensions ([RFC 8441]).
 //!
 //! **Early preview (`0.1.0-alpha.1`):** Experimental API that may change
-//! before stability. Requires nightly Rust (`impl_trait_in_assoc_type`).
+//! before stability.
 //! Also re-exported as `kosuzu::wire` from the
 //! [`kosuzu`](https://docs.rs/kosuzu) umbrella crate.
 //!
@@ -23,8 +23,8 @@
 //!   [`ExtendedConnect`] (`SETTINGS_ENABLE_CONNECT_PROTOCOL`).
 //! - [`stream`], [`error_code`], [`Scope`], and [`CapacityError`]:
 //!   [`StreamId`], [`ErrorCode`], violation scope, and output capacity checks.
-//! - [`io`]: asynchronous frame reading and writing operations over
-//!   `nitori_io` byte streams.
+//! - [`Codec::parse`]: parse a payload after checking the frame header against
+//!   connection state.
 //!
 //! # Example
 //!
@@ -51,13 +51,12 @@
     clippy::std_instead_of_alloc,
     clippy::alloc_instead_of_core
 )]
-#![feature(impl_trait_in_assoc_type)]
 
-extern crate alloc;
+#[cfg(test)]
+extern crate std;
 pub mod error_code;
 pub mod frame;
 pub mod header;
-pub mod io;
 pub mod preface;
 pub mod settings;
 pub mod stream;
@@ -90,15 +89,27 @@ pub enum Scope {
 }
 
 /// Insufficient output capacity. Nothing was written.
+///
+/// ```compile_fail,E0616
+/// fn overwrite(error: &mut kosuzu_wire::CapacityError) {
+///     error.available = 0;
+/// }
+/// ```
 #[derive(Debug, snafu::Snafu)]
 #[snafu(display("need {required} output bytes, have {available}"))]
 pub struct CapacityError {
-    /// Number of bytes to write.
-    pub required: usize,
-    /// Capacity of the supplied buffer.
-    pub available: usize,
+    required: usize,
+    available: usize,
 }
 impl CapacityError {
+    /// Number of bytes to write.
+    pub const fn required(&self) -> usize {
+        self.required
+    }
+    /// Capacity of the supplied buffer.
+    pub const fn available(&self) -> usize {
+        self.available
+    }
     fn check(out: &(impl BufMut + ?Sized), required: usize) -> Result<(), Self> {
         let available = out.remaining_mut();
         snafu::ensure!(

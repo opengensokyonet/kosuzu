@@ -12,7 +12,7 @@
 #                   RUSTDOCFLAGS="-D warnings"
 #   no_std          for the packages whose src/lib.rs declares no_std (scripts/no_std_packages.py),
 #                   on x86_64-unknown-none: one build of all of them, clippy
-#                   --no-default-features -D warnings for each, and clippy on kosuzu default features
+#                   --no-default-features -D warnings for each, and clippy on kosuzu with connection enabled
 #
 # Environment (read by cargo, not set here): CARGO_NET_OFFLINE, CARGO_BUILD_JOBS,
 # RUST_TEST_THREADS, CARGO_TARGET_DIR, RUSTFLAGS.
@@ -65,11 +65,11 @@ run "doctest" cargo test --locked --workspace --doc
 run "doctest --all-features" cargo test --locked --workspace --doc --all-features
 run "doc" env RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps
 run "doc --no-default-features: kosuzu" env RUSTDOCFLAGS="-D warnings" cargo doc --locked -p kosuzu --no-default-features --no-deps
-run "no_std build" cargo build --locked "${no_std_args[@]}" --target x86_64-unknown-none
+run "no_std build" cargo build --locked "${no_std_args[@]}" --no-default-features --target x86_64-unknown-none
 for package in $no_std_packages; do
   run "no_std clippy: $package" cargo clippy --locked -p "$package" --no-default-features --target x86_64-unknown-none -- -D warnings
 done
-run "no_std clippy: kosuzu (default)" cargo clippy --locked -p kosuzu --target x86_64-unknown-none -- -D warnings
+run "no_std clippy: kosuzu (connection)" cargo clippy --locked -p kosuzu --no-default-features --features connection --target x86_64-unknown-none -- -D warnings
 
 echo
 if [ "${#failed[@]}" -ne 0 ]; then

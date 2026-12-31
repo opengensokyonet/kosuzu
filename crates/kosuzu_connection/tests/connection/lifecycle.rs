@@ -9,13 +9,13 @@ fn assert_send<T: Send>(_: T) {}
 #[cfg(feature = "std")]
 #[test]
 fn threaded_driver_and_all_operations_are_send() {
-    let shared = Arc::new(Mutex::new(ConnectionDriver::with_part(
+    let shared = Arc::new(Mutex::new(Connection::with_part(
         Role::Client,
         Memory::default(),
         extended_connect::Part::default(),
     )));
-    let driver = SharedConnectionDriver::new(shared.clone()).unwrap();
-    let h = ConnectionHandle::new(shared);
+    let driver = ConnectionDriver::new(shared.clone()).unwrap();
+    let h = ConnectionHandle::new(shared).unwrap();
     assert_send(h.open_request());
     assert_send(h.accept_request());
     assert_send(h.peer_settings());
@@ -56,14 +56,14 @@ fn probe() -> Waker {
 }
 #[test]
 fn cancelled_registration_replacement_and_driver_drop_are_deferred() {
-    let shared = Rc::new(RefCell::new(ConnectionDriver::new(
+    let shared = Rc::new(RefCell::new(Connection::new(
         Role::Server,
         Memory::default(),
     )));
     CURRENT.set(Some(shared.clone()));
-    let mut driver = SharedConnectionDriver::new(shared.clone()).unwrap();
-    let h = ConnectionHandle::new(shared);
-    let mut a = Box::pin(h.accept_request());
+    let mut driver = ConnectionDriver::new(shared.clone()).unwrap();
+    let h = ConnectionHandle::new(shared).unwrap();
+    let mut a = Box::pin(h.peer_settings());
     let mut b = Box::pin(h.accept_request());
     let w = probe();
     let mut cx = Context::from_waker(&w);
@@ -106,15 +106,15 @@ fn cancelled_registration_replacement_and_driver_drop_are_deferred() {
 }
 #[test]
 fn io_panic_tears_down_and_wakes_waiters() {
-    let shared = Rc::new(RefCell::new(ConnectionDriver::new(
+    let shared = Rc::new(RefCell::new(Connection::new(
         Role::Server,
         Memory {
             panic: true,
             ..Memory::default()
         },
     )));
-    let mut driver = SharedConnectionDriver::new(shared.clone()).unwrap();
-    let h = ConnectionHandle::new(shared);
+    let mut driver = ConnectionDriver::new(shared.clone()).unwrap();
+    let h = ConnectionHandle::new(shared).unwrap();
     let mut wait = pin!(h.peer_settings());
     let signal = Arc::new(Signal::default());
     assert!(
@@ -138,4 +138,45 @@ fn io_panic_tears_down_and_wakes_waiters() {
             }
         })
     ))
+}
+
+#[test]
+fn claim_precedes_handles_and_survives_driver_drop() {
+    let cell = RefCell::new(Connection::new(Role::Server, Memory::default()));
+    assert!(matches!(
+        ConnectionHandle::new(&cell),
+        Err(DriverUnclaimedError)
+    ));
+    let driver = ConnectionDriver::new(&cell).unwrap();
+    assert!(matches!(
+        ConnectionDriver::new(&cell),
+        Err(DriverClaimedError)
+    ));
+    let handle = ConnectionHandle::new(&cell).unwrap();
+    drop(driver);
+    assert_eq!(handle.end(), Some(ConnectionEnd::DriverDropped));
+    assert!(matches!(
+        ConnectionDriver::new(&cell),
+        Err(DriverClaimedError)
+    ));
+}
+
+#[test]
+fn exclusive_driver_does_not_reschedule_itself_for_peer_settings() {
+    let memory = Memory::default();
+    memory
+        .input
+        .lock()
+        .unwrap()
+        .bytes
+        .extend([0, 0, 0, 4, 0, 0, 0, 0, 0]);
+    let connection = Connection::new(Role::Client, memory);
+    let mut driver = ConnectionDriver::new(nitori_sync::Exclusive::new(connection)).unwrap();
+    let signal = Arc::new(Signal::default());
+    assert!(
+        Pin::new(&mut driver)
+            .poll(&mut Context::from_waker(&signal.clone().into()))
+            .is_pending()
+    );
+    assert!(!signal.0.load(Ordering::SeqCst));
 }

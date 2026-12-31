@@ -5,7 +5,6 @@ use kosuzu_wire::{
     flags::*,
     frame::{DecodeError, PayloadError, PrepareError, ViolationError},
     header::{DecodeHeaderError, InitialSettingsError},
-    io::{ReadFrameHostExt as _, WriteFrameHostExt as _},
 };
 use std::error::Error;
 
@@ -23,7 +22,7 @@ fn wire(kind: T, flags: u8, stream: u32, body: &[u8]) -> Vec<u8> {
 fn lengths_reserved_bit_and_atomic_capacity() {
     assert_eq!(MaxFrameSize::default().get(), 16384);
     for bad in [0, 16383, 16777216, u32::MAX] {
-        assert_eq!(MaxFrameSize::new(bad).unwrap_err().value, bad);
+        assert_eq!(MaxFrameSize::new(bad).unwrap_err().value(), bad);
     }
     for length in [0, 1, 16384, 16385, 65535, 65536, 16777215] {
         let limit = MaxFrameSize::new((length as u32).max(16384)).unwrap();
@@ -47,10 +46,9 @@ fn lengths_reserved_bit_and_atomic_capacity() {
             );
             assert_eq!(input.len(), count);
             let mut out = [1; 9];
-            assert_eq!(
-                header.encode(&mut &mut out[..count]).unwrap_err().required,
-                9
-            );
+            let error = header.encode(&mut &mut out[..count]).unwrap_err();
+            assert_eq!(error.required(), 9);
+            assert_eq!(error.available(), count);
             assert_eq!(out, [1; 9]);
         }
     }
@@ -62,11 +60,12 @@ fn lengths_reserved_bit_and_atomic_capacity() {
         };
         let error = FrameHeader::new(length, T::PING, 0, id(0), limit).unwrap_err();
         assert_eq!(error.error_code(), Code::FRAME_SIZE_ERROR);
-        assert_eq!(error.length, length);
+        assert_eq!(error.length(), length);
+        assert_eq!(error.limit(), limit);
     }
     let mut bytes = &[0, 64, 1, 0xef, 0, 0, 0, 0, 0, 42][..];
     assert!(
-        matches!(FrameHeader::decode(&mut bytes,MaxFrameSize::MIN),Err(DecodeHeaderError::Size{source}) if source.length==16385)
+        matches!(FrameHeader::decode(&mut bytes,MaxFrameSize::MIN),Err(DecodeHeaderError::Size{source}) if source.length()==16385)
     );
     assert_eq!(bytes, [42]);
 }
@@ -121,28 +120,22 @@ fn all_frame_types_match_independent_vectors() {
             outgoing
                 .encode(&mut short.as_mut_slice())
                 .unwrap_err()
-                .required,
+                .required(),
             expected.len()
         );
         assert!(short.iter().all(|b| *b == 0xaa));
         let mut encoded = Vec::new();
         outgoing.encode(&mut encoded).unwrap();
         assert_eq!(encoded, expected);
-        let mut sink = Vec::new();
-        sink.sync_write_frame_unpin(&outgoing).unwrap();
-        assert_eq!(sink, expected);
         let mut input = wire(kind, flags | 0x80, stream | 0x8000_0000, body);
         input.extend(b"next");
         let mut cursor = input.as_slice();
         let frame = codec.decode(&mut cursor).unwrap().unwrap();
         assert_eq!(cursor, b"next");
         assert_eq!(frame.header, outgoing.header());
-        let mut scratch = [0; 12];
         let mut source = input.as_slice();
-        let received = source
-            .sync_read_frame_unpin(&codec, &mut scratch)
-            .unwrap()
-            .unwrap();
+        let header = FrameHeader::decode(&mut source, codec.max_frame_size()).unwrap();
+        let received = codec.parse(header, &mut source).unwrap();
         assert_eq!(source, b"next");
         for parsed in [frame, received] {
             assert_eq!(parsed.header.kind(), kind);

@@ -316,6 +316,20 @@ fn completed_response_survives_no_error_reset_and_eof() {
     assert!(run(r.receive.receive()).unwrap().is_none());
 }
 #[test]
+fn eof_after_a_header_still_requires_the_payload() {
+    let mut s = server();
+    let ping = frame(T::PING, 0, 0, b"12345678");
+    s.feed(&ping[..kosuzu_wire::FrameHeader::LEN]);
+    s.input.lock().unwrap().eof = true;
+    assert!(matches!(
+        run(&mut s.driver),
+        Err(DriveError::Protocol {
+            source: ProtocolError::Truncated
+        })
+    ));
+}
+
+#[test]
 fn eof_between_frames_is_not_a_complete_message() {
     let mut s = server();
     s.feed(&frame(T::HEADERS, END_HEADERS, 1, &block(&request("POST"))));

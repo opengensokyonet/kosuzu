@@ -7,14 +7,14 @@
 //! depend on the individual `kosuzu_*` subcrates directly.
 //!
 //! **Early preview (`0.1.0-alpha.1`):** APIs are experimental and may change
-//! before stability. Enabling `wire` or `connection` (included in default
+//! before stability. Enabling `connection` (included in default
 //! features) requires nightly Rust (`impl_trait_in_assoc_type`).
 //!
 //! # Feature flags
 //!
 //! - `wire` *(enabled by default)*: re-exports `kosuzu_wire` as
 //!   `kosuzu::wire`, providing RFC 9113 connection preface, frame codecs,
-//!   settings, error codes, and `nitori_io` async frame operations.
+//!   settings, error codes, and payload parsing.
 //! - `hpack` *(enabled by default)*: re-exports `kosuzu_hpack` as
 //!   `kosuzu::hpack`, providing stateful RFC 7541 header block compression
 //!   and decompression.
@@ -22,7 +22,7 @@
 //!   re-exports `kosuzu_connection` as `kosuzu::connection`, providing the
 //!   multiplexed HTTP/2 connection driver, independent stream ends,
 //!   opt-in RFC 8441 Extended CONNECT, and legacy `h2c` upgrade support.
-//! - `std` *(opt-in)*: enables `kosuzu_connection/std` (`nitori_driver/std`
+//! - `std` *(enabled by default)*: enables `kosuzu_connection/std` (`nitori_driver/std`
 //!   and `nitori_sync/std`) for a `Send` connection driver backed by
 //!   `Arc<Mutex<_>>`.
 //!
@@ -30,11 +30,11 @@
 //!
 //! - `wire` (`feature = "wire"`): `Codec`, `Frame`, `FrameHeader`,
 //!   `FrameType`, `Payload`, `Preface`, `Role`, `Scope`, `StreamId`,
-//!   `ErrorCode`, `ExtendedConnect`, `Part`, `flags`, `io`, and `settings`.
+//!   `ErrorCode`, `ExtendedConnect`, `Part`, `flags`, and `settings`.
 //! - `hpack` (`feature = "hpack"`): `Encoder`, `Decoder`, `Field`, `Fields`,
 //!   `Huffman`, `static_table`, and HPACK error types.
-//! - `connection` (`feature = "connection"`): `ConnectionDriver`,
-//!   `SharedConnectionDriver`, `ConnectionHandle`, `BidirectionalStream`,
+//! - `connection` (`feature = "connection"`): `Connection`,
+//!   `ConnectionDriver`, `ConnectionHandle`, `BidirectionalStream`,
 //!   `ReceiveEnd`, `SendEnd`, `extended_connect`, `h2c`, `Event`, `Goaway`,
 //!   `PeerSettings`, `DriveError`, and `ProtocolError`.
 //!
@@ -77,7 +77,7 @@
 //! use iku_semantics::{field::FieldIndexing, status::StatusClass};
 //! use kasen_record::{ClientRecordOptions, connect};
 //! use kosuzu::connection::{
-//!     ConnectionDriver, ConnectionHandle, Control, Event, SharedConnectionDriver,
+//!     Connection, ConnectionHandle, Control, Event, ConnectionDriver,
 //! };
 //! use kosuzu::hpack::Field;
 //! use kosuzu::wire::Role;
@@ -88,9 +88,9 @@
 //! }
 //!
 //! {
-//!     let shared = Rc::new(RefCell::new(ConnectionDriver::new(Role::Client, &mut tls)));
-//!     let driver = SharedConnectionDriver::new(shared.clone())?;
-//!     let handle = ConnectionHandle::new(shared);
+//!     let shared = Rc::new(RefCell::new(Connection::new(Role::Client, &mut tls)));
+//!     let driver = ConnectionDriver::new(shared.clone())?;
+//!     let handle = ConnectionHandle::new(shared)?;
 //!
 //!     let drive = async move { Ok::<_, Box<dyn std::error::Error>>(driver.await?) };
 //!     let requests = async move {
@@ -136,6 +136,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
+#[cfg(test)]
+extern crate std;
 
 #[cfg(feature = "wire")]
 pub use kosuzu_wire as wire;

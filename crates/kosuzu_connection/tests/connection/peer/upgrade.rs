@@ -167,7 +167,7 @@ fn malformed_settings_are_rejected_before_switching() {
         Err(SettingsError::EnablePush { value: 2 })
     ));
     let error = ServerSettings::decode(&[0, 5, 0, 0, 0, 1], ()).unwrap_err();
-    assert!(matches!(error, SettingsError::MaxFrameSize { ref source } if source.value == 1));
+    assert!(matches!(error, SettingsError::MaxFrameSize { ref source } if source.value() == 1));
     assert_eq!(
         error.to_string(),
         "maximum frame size 1 outside 16384..=16777215"

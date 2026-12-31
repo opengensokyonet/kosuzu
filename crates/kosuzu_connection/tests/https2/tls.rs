@@ -72,7 +72,7 @@ fn identity(cert: &'static [u8], key: &[u8]) -> CertifiedKey<Ed25519SigningKey> 
 pub(super) async fn connect<I>(io: I, auth: Auth) -> Client<I>
 where
     I: Receiver + Unpin,
-    I::Family: Read + Write<()> + Flush,
+    I::Family: Read<Metadata = ()> + Write<(), Report = ()> + Flush,
     StreamError<I>: Debug,
 {
     let config = ClientHandshakeConfiguration {
@@ -99,6 +99,7 @@ where
         application_protocols: Some(ProtocolNameList::new(vec![h2()]).unwrap()),
         settings: Default::default(),
     };
+    assert!(!config.settings.early_data);
     let options = ClientRecordOptions::default();
     let stream = match auth {
         Auth::Server => kasen_record::connect(io, config, options).await.unwrap(),
@@ -179,7 +180,7 @@ fn require_client() -> ClientAuthOptions {
 pub(super) async fn accept<I>(io: I, auth: Auth) -> Server<I>
 where
     I: Receiver + Unpin,
-    I::Family: Read + Write<()> + Flush,
+    I::Family: Read<Metadata = ()> + Write<(), Report = ()> + Flush,
     StreamError<I>: Debug,
 {
     let stream = match auth {

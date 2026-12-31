@@ -1,10 +1,12 @@
 use crate::{
     ConnectionEnd, Event, Goaway, MessageError, PeerSettings, SharedConnection,
     driver::{operate, wait},
-    state::State,
+    state::{Interest, State},
 };
+use core::pin::pin;
 use kosuzu_hpack::Field;
 use kosuzu_wire::{ErrorCode, StreamId};
+use nitori_sync::Turn;
 use snafu::Snafu;
 
 /// Terminal state shared by operations that require a live connection.
@@ -25,9 +27,6 @@ pub enum WaitError {
         /// Terminal state.
         source: ConnectionEndedError,
     },
-    /// The connection has no unique registration key left.
-    #[snafu(display("wait registration keys exhausted"))]
-    WaitKeysExhausted,
 }
 
 /// Failure accessing one stream.
@@ -186,12 +185,19 @@ pub enum SendDataError {
     },
 }
 
-/// Cloneable application access to one connection.
+/// A handle was requested before the driver claimed its connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
+#[snafu(display("connection driver has not been claimed"))]
+pub struct DriverUnclaimedError;
+
+/// Application access to one connection. Cloneable when its wrapper is.
 #[derive(Clone)]
+#[must_use = "use the handle to open, accept or control requests"]
 pub struct ConnectionHandle<S: SharedConnection> {
     shared: S,
 }
 /// Independent ends of one request.
+#[must_use = "dropping both ends can cancel an unfinished request"]
 pub struct BidirectionalStream<R, W> {
     /// Reads peer events.
     pub receive: R,
@@ -200,10 +206,16 @@ pub struct BidirectionalStream<R, W> {
 }
 type Request<S> = BidirectionalStream<ReceiveEnd<S>, SendEnd<S>>;
 impl<S: SharedConnection> ConnectionHandle<S> {
-    /// Attach to a shared connection.
-    pub fn new(shared: S) -> Self {
-        Self { shared }
+    /// Attach after [`crate::ConnectionDriver::new`] has claimed this connection.
+    /// A completed connection still permits access to its retained summary.
+    pub fn new(shared: S) -> Result<Self, DriverUnclaimedError> {
+        if !shared.with(|c| c.claimed()) {
+            return Err(DriverUnclaimedError);
+        }
+        Ok(Self { shared })
     }
+}
+impl<S: SharedConnection + Clone> ConnectionHandle<S> {
     fn stream(&self, id: StreamId) -> Request<S> {
         BidirectionalStream {
             receive: ReceiveEnd {
@@ -221,37 +233,47 @@ impl<S: SharedConnection> ConnectionHandle<S> {
     /// can only send it. The request was already handled by HTTP/1.1.
     /// Returns None on ordinary connections or after the first claim.
     pub fn take_upgrade_stream(&self) -> Option<Request<S>> {
-        let id = self.shared.with(|d| d.upgrade.take())?;
+        let id = self.shared.with(|d| d.take_upgrade())?;
         Some(self.stream(id))
     }
     /// Reserve the next client ID. Initial headers are scheduled in ID
     /// order. Send or cancel older reservations to let later ones start.
+    /// Waiting callers take turns in FIFO order. Cancellation passes the
+    /// turn on without consuming an identifier.
     pub async fn open_request(&self) -> Result<Request<S>, OpenRequestError> {
-        Ok(self.stream(wait(&self.shared, State::open).await?))
+        let mut turn = pin!(Turn::new(&self.shared, |c| c.open_queue()));
+        let _grant = turn.as_mut().acquire().await;
+        Ok(self.stream(wait(&self.shared, Interest::Open, State::open).await?))
     }
     /// Wait for a validated request. Its first event is the request head.
+    /// Only the oldest waiter competes for the next request. Cancelling
+    /// that waiter lets its successor claim the unconsumed request.
     pub async fn accept_request(&self) -> Result<Request<S>, AcceptRequestError> {
-        Ok(self.stream(wait(&self.shared, State::accept).await?))
+        let mut turn = pin!(Turn::new(&self.shared, |c| c.accept_queue()));
+        let _grant = turn.as_mut().acquire().await;
+        Ok(self.stream(wait(&self.shared, Interest::Accept, State::accept).await?))
     }
+}
+impl<S: SharedConnection> ConnectionHandle<S> {
     /// Wait for peer settings. On an upgraded server the HTTP2-Settings
     /// field is effective immediately, before the client's wire preface.
     pub async fn peer_settings(&self) -> Result<PeerSettings, WaitError> {
         if let Some(peer) = self.settings() {
             return Ok(peer);
         }
-        wait(&self.shared, |s| Ok(s.summary.peer)).await
+        wait(&self.shared, Interest::Settings, |s| Ok(s.summary.peer)).await
     }
     /// Latest settings, retained after termination.
     pub fn settings(&self) -> Option<PeerSettings> {
-        self.shared.with(|d| d.summary.peer)
+        self.shared.with(|d| d.summary().peer)
     }
     /// Most recent peer shutdown notice.
     pub fn peer_goaway(&self) -> Option<Goaway> {
-        self.shared.with(|d| d.summary.goaway)
+        self.shared.with(|d| d.summary().goaway)
     }
     /// Retained termination summary.
     pub fn end(&self) -> Option<ConnectionEnd> {
-        self.shared.with(|d| d.summary.end)
+        self.shared.with(|d| d.summary().end)
     }
     /// Refuse new requests and drain existing streams.
     pub fn send_goaway(&self) -> Result<(), ConnectionEndedError> {
@@ -266,7 +288,7 @@ impl<S: SharedConnection> ConnectionHandle<S> {
     }
     /// Wait for a matching acknowledgement, before issuing another challenge.
     pub async fn ping_ack(&self, nonce: [u8; 8]) -> Result<(), PingAckError> {
-        wait(&self.shared, |s| {
+        wait(&self.shared, Interest::Ping(nonce), |s| {
             if s.pong == Some(nonce) {
                 Ok(Some(()))
             } else if s.ping == Some(nonce) {
@@ -279,12 +301,14 @@ impl<S: SharedConnection> ConnectionHandle<S> {
     }
 }
 /// Exclusive receive end. Dropping it discards unread bytes and returns credit.
+#[must_use = "dropping the receive end discards unread events and releases credit"]
 pub struct ReceiveEnd<S: SharedConnection> {
     handle: ConnectionHandle<S>,
     id: StreamId,
 }
 /// Exclusive send end. Dropping an unfinished writer abandons the stream.
 /// A queued END_STREAM continues to be sent after the writer is dropped.
+#[must_use = "dropping an unfinished send end abandons the stream"]
 pub struct SendEnd<S: SharedConnection> {
     handle: ConnectionHandle<S>,
     id: StreamId,
@@ -310,13 +334,15 @@ macro_rules! end {
         }
         impl<S: SharedConnection> Drop for $name<S> {
             fn drop(&mut self) {
-                let result = operate(&self.handle.shared, |s| {
-                    s.release(self.id, $read);
-                    Ok(())
+                let _ = nitori_sync::unwinding::catch(|| {
+                    let result = operate(&self.handle.shared, |s| {
+                        s.release(self.id, $read);
+                        Ok(())
+                    });
+                    if $read && result.is_err() {
+                        drop(self.handle.shared.with(|d| d.completed().remove(&self.id)))
+                    }
                 });
-                if $read && result.is_err() {
-                    drop(self.handle.shared.with(|d| d.completed.remove(&self.id)))
-                }
             }
         }
     };
@@ -326,13 +352,17 @@ end!(SendEnd, false);
 impl<S: SharedConnection> ReceiveEnd<S> {
     /// Consume one event or return None at END_STREAM.
     pub async fn receive(&mut self) -> Result<Option<Event>, ReceiveError> {
-        match wait(&self.handle.shared, |s| s.receive(self.id)).await {
+        match wait(&self.handle.shared, Interest::Read(self.id), |s| {
+            s.receive(self.id)
+        })
+        .await
+        {
             Err(
                 e @ ReceiveError::Wait {
                     source: WaitError::Ended { .. },
                 },
             ) => self.handle.shared.with(|d| {
-                d.completed
+                d.completed()
                     .get_mut(&self.id)
                     .ok_or(e)?
                     .as_mut()
@@ -353,7 +383,7 @@ impl<S: SharedConnection> SendEnd<S> {
         fields: &[Field],
         end_stream: bool,
     ) -> Result<(), SendHeadersError> {
-        wait(&self.handle.shared, |s| {
+        wait(&self.handle.shared, Interest::Write(self.id), |s| {
             s.enqueue_headers(self.id, fields, end_stream)
         })
         .await
@@ -362,7 +392,7 @@ impl<S: SharedConnection> SendEnd<S> {
     /// commits the whole chunk for flow-controlled transmission. Pending
     /// commits nothing. Use bounded chunks to limit local send memory.
     pub async fn send_data(&mut self, bytes: &[u8], end_stream: bool) -> Result<(), SendDataError> {
-        wait(&self.handle.shared, |s| {
+        wait(&self.handle.shared, Interest::Write(self.id), |s| {
             s.enqueue_data(self.id, bytes, end_stream)
         })
         .await

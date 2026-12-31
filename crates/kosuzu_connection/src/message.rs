@@ -291,8 +291,7 @@ fn collect<F: ReadPseudoHeaderList<Uniform<Bytes>, Bytes>>(
     lines: &[Field],
     kind: PseudoHeaderKind,
 ) -> Result<PseudoHeaderCollector<F>, PseudoError<F>> {
-    // Both static lists contain only distinct iku declarations.
-    let mut c = PseudoHeaderCollector::<F>::new(kind).expect("distinct pseudo-header names");
+    let mut c = PseudoHeaderCollector::<F>::new(kind);
     for (i, f) in lines.iter().enumerate() {
         c.read_field(i, &f.name, f.value.clone(), f.indexing)?
     }

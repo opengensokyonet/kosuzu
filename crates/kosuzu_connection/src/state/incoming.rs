@@ -136,6 +136,7 @@ impl Input {
     }
     pub fn complete(&self, s: &State) -> bool {
         self.preface.is_none()
+            && self.header.is_none()
             && self.bytes.is_empty()
             && self.skip == 0
             && s.block.is_none()
@@ -155,7 +156,7 @@ impl Input {
                 input = &input[n..];
                 continue;
             }
-            let want = FrameHeader::LEN + self.header.map_or(0, FrameHeader::length);
+            let want = self.header.map_or(FrameHeader::LEN, FrameHeader::length);
             let n = (want - self.bytes.len()).min(input.len());
             self.bytes.extend_from_slice(&input[..n]);
             input = &input[n..];
@@ -181,6 +182,7 @@ impl Input {
                     self.bytes.clear();
                     continue;
                 }
+                self.bytes.clear();
                 self.header = Some(h);
                 if h.length() != 0 {
                     continue;
@@ -209,16 +211,16 @@ impl Input {
             };
             let decoded = Codec::new(sender)
                 .with(P::wire())
-                .decode(&mut self.bytes.as_slice());
+                .parse(h, &mut self.bytes.as_slice());
             match decoded {
-                Ok(Some(f)) => s.frame(h, f.payload)?,
+                Ok(f) => s.frame(h, f.payload)?,
                 Err(DecodeError::Payload { source }) if source.scope() == Scope::Stream(id) => {
                     if let ViolationError::SelfDependency {
                         fragment: Some(range),
                     } = source.source
                     {
                         // The ignored priority field must not desynchronize HPACK.
-                        s.frame(h, Payload::Headers(&self.bytes[FrameHeader::LEN..][range]))?;
+                        s.frame(h, Payload::Headers(&self.bytes[range]))?;
                     } else if s.streams.get(&id).is_some_and(Stream::active)
                         && !matches!(source.source, ViolationError::SelfDependency { .. })
                     {
@@ -226,7 +228,6 @@ impl Input {
                     }
                 }
                 Err(source) => return Err(ProtocolError::Frame { source }),
-                Ok(None) => return Err(ProtocolError::Truncated),
             }
             self.bytes.clear();
             if s.failure.is_some() {

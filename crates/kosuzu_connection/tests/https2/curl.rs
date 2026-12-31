@@ -2,7 +2,7 @@ use super::{field, join, tls};
 use bytes::{Buf, BufMut};
 use iku_semantics::{head::RequestControl, method::Method};
 use kosuzu_connection::{
-    ConnectionDriver, ConnectionEnd, ConnectionHandle, Control, Event, SharedConnectionDriver,
+    Connection, ConnectionDriver, ConnectionEnd, ConnectionHandle, Control, Event,
 };
 use kosuzu_wire::Role;
 use nitori_io::{Flush, Read, ReadResult, ReadSegment, Write, WriteResult, WriteSegment};
@@ -175,12 +175,9 @@ fn tls13_negotiates_h2() {
         );
         assert_eq!(stream.alpn(), Some(b"h2".as_slice()));
         drive(deadline, "HTTP/2 exchange", async {
-            let cell = Rc::new(RefCell::new(ConnectionDriver::new(
-                Role::Server,
-                &mut stream,
-            )));
-            let driver = SharedConnectionDriver::new(cell.clone()).unwrap();
-            let handle = ConnectionHandle::new(cell);
+            let cell = Rc::new(RefCell::new(Connection::new(Role::Server, &mut stream)));
+            let driver = ConnectionDriver::new(cell.clone()).unwrap();
+            let handle = ConnectionHandle::new(cell).unwrap();
             let respond = async {
                 let mut request = handle.accept_request().await.unwrap();
                 let Some(Event::Headers(head)) = request.receive.receive().await.unwrap() else {

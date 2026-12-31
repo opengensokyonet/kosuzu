@@ -6,7 +6,7 @@ use kosuzu_wire::{Codec, ErrorCode, Payload, Role, StreamId};
 use nitori_io::prelude::*;
 use std::{cell::RefCell, pin::Pin, rc::Rc};
 
-type Handle<I, P> = ConnectionHandle<Rc<RefCell<ConnectionDriver<I, P>>>>;
+type Handle<I, P> = ConnectionHandle<Rc<RefCell<Connection<I, P>>>>;
 
 // Borrow TLS until HTTP/2 finishes. GOAWAY during an upload leaves
 // time to process both shutdown frames. After the last stream closes,
@@ -22,13 +22,13 @@ fn loopback<P: Part>(
     run(join(
         async {
             let mut io = tls::connect(a, auth).await;
-            let cell = Rc::new(RefCell::new(ConnectionDriver::with_part(
+            let cell = Rc::new(RefCell::new(Connection::with_part(
                 Role::Client,
                 &mut io,
                 part,
             )));
-            let driver = SharedConnectionDriver::new(cell.clone()).unwrap();
-            let handle = ConnectionHandle::new(cell);
+            let driver = ConnectionDriver::new(cell.clone()).unwrap();
+            let handle = ConnectionHandle::new(cell).unwrap();
             let (end, ()) = join(driver, client(handle.clone())).await;
             assert_eq!(end.unwrap(), client_end);
             let goaway = handle.peer_goaway().unwrap();
@@ -46,13 +46,13 @@ fn loopback<P: Part>(
         },
         async {
             let mut io = tls::accept(b, auth).await;
-            let cell = Rc::new(RefCell::new(ConnectionDriver::with_part(
+            let cell = Rc::new(RefCell::new(Connection::with_part(
                 Role::Server,
                 &mut io,
                 part,
             )));
-            let driver = SharedConnectionDriver::new(cell.clone()).unwrap();
-            let (end, ()) = join(driver, server(ConnectionHandle::new(cell))).await;
+            let driver = ConnectionDriver::new(cell.clone()).unwrap();
+            let (end, ()) = join(driver, server(ConnectionHandle::new(cell).unwrap())).await;
             assert_eq!(end.unwrap(), ConnectionEnd::Drained);
             io.shutdown().await.unwrap();
             // The peer may still be flushing its reciprocal GOAWAY. Only
@@ -297,8 +297,8 @@ fn abrupt_eof_preserves_tls_error() {
         tls::accept(b, tls::Auth::Server),
     ));
     drop(client);
-    let cell = Rc::new(RefCell::new(ConnectionDriver::new(Role::Server, server)));
-    let driver = SharedConnectionDriver::new(cell.clone()).unwrap();
+    let cell = Rc::new(RefCell::new(Connection::new(Role::Server, server)));
+    let driver = ConnectionDriver::new(cell.clone()).unwrap();
     assert!(matches!(
         run(driver),
         Err(DriveError::Read {
@@ -306,7 +306,7 @@ fn abrupt_eof_preserves_tls_error() {
         })
     ));
     assert_eq!(
-        ConnectionHandle::new(cell).end(),
+        ConnectionHandle::new(cell).unwrap().end(),
         Some(ConnectionEnd::Transport)
     );
 }

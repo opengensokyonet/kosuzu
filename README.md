@@ -4,7 +4,7 @@ HTTP/2 connections, framing, and HPACK header compression for [Open Gensokyo Net
 
 `kosuzu` implements HTTP/2 framing (RFC 9113), HPACK header compression (RFC 7541), Extended CONNECT negotiation (RFC 8441), legacy HTTP/1.1 `h2c` upgrade handoff (RFC 7540 §3.2), and a multiplexed HTTP/2 connection driver built on `iku` HTTP semantics and `nitori_driver` / `nitori_io`. All crates support `no_std` with `alloc` and forbid `unsafe` code.
 
-> **Early preview (`0.1.0-alpha.1`):** All crates in this repository are experimental preview releases. Public APIs and feature sets may change before stability. Nightly Rust is required for `kosuzu_wire`, `kosuzu_connection`, and default `kosuzu` features (see [Development](#development)).
+> **Early preview (`0.1.0-alpha.1`):** All crates in this repository are experimental preview releases. Public APIs and feature sets may change before stability. Nightly Rust is required for `kosuzu_connection` and default `kosuzu` features (see [Development](#development)).
 
 Source: [opengensokyonet/kosuzu](https://github.com/opengensokyonet/kosuzu).
 
@@ -15,7 +15,7 @@ Source: [opengensokyonet/kosuzu](https://github.com/opengensokyonet/kosuzu).
 | [`kosuzu`](crates/kosuzu/README.md) | Thin umbrella crate re-exporting `kosuzu_wire`, `kosuzu_hpack`, and `kosuzu_connection` behind Cargo features. | yes (`alloc`) |
 | [`kosuzu_wire`](crates/kosuzu_wire/README.md) | HTTP/2 connection preface, 10 standard frames, 6 settings, error codes, and opt-in `SETTINGS` extensions (RFC 9113). | yes (`alloc`) |
 | [`kosuzu_hpack`](crates/kosuzu_hpack/README.md) | Stateful HPACK header block encoder and decoder (RFC 7541) built on `iku_field_coding` and `iku_semantics::field::FieldIndexing`. | yes (`alloc`) |
-| [`kosuzu_connection`](crates/kosuzu_connection/README.md) | Multiplexed HTTP/2 connection driver, independent stream send/receive ends, RFC 8441 Extended CONNECT, and `h2c` upgrade support. | yes (`alloc`; opt-in `std` for `Send` `Arc<Mutex<_>>` driver) |
+| [`kosuzu_connection`](crates/kosuzu_connection/README.md) | Multiplexed HTTP/2 connection driver, independent stream send/receive ends, RFC 8441 Extended CONNECT, and `h2c` upgrade support. | yes (`alloc`; default `std` for `Send` `Arc<Mutex<_>>` driver) |
 
 ### Choosing between `kosuzu` and individual crates
 
@@ -24,18 +24,18 @@ Source: [opengensokyonet/kosuzu](https://github.com/opengensokyonet/kosuzu).
 
 ## Installation
 
-Default features (`wire`, `hpack`, `connection`, `no_std + alloc`):
+Default features (`wire`, `hpack`, `connection`, `std`):
 
 ```toml
 [dependencies]
 kosuzu = "0.1.0-alpha.1"
 ```
 
-Enable `std` for a `Send` connection driver backed by `Arc<Mutex<_>>`:
+For all three modules in `no_std` with `alloc`:
 
 ```toml
 [dependencies]
-kosuzu = { version = "0.1.0-alpha.1", features = ["std"] }
+kosuzu = { version = "0.1.0-alpha.1", default-features = false, features = ["connection"] }
 ```
 
 Or depend on an individual crate directly:
@@ -120,7 +120,7 @@ kosuzu = "0.1.0-alpha.1"
 tokio = { version = "1", features = ["macros", "rt"] }
 ```
 
-After negotiating ALPN `h2` with `kasen_record`, borrow `&mut tls` into `ConnectionDriver`, drive `SharedConnectionDriver` concurrently with application tasks holding cloned `ConnectionHandle`s (`tokio::try_join!`), initiate graceful shutdown with `handle.send_goaway()?`, and call `tls.shutdown().await?` once the driver and all handles are dropped. Note that `send_headers` accepts owned `Field<Bytes>` (the default type parameter of `Field`), not borrowed `Field<&[u8]>` returned by `Field::new`, and trailing field sections arrive as `Event::Headers` with `Control::Trailers`:
+After negotiating ALPN `h2` with `kasen_record`, borrow `&mut tls` into `Connection`, drive `ConnectionDriver` concurrently with application tasks holding cloned `ConnectionHandle`s (`tokio::try_join!`), initiate graceful shutdown with `handle.send_goaway()?`, and call `tls.shutdown().await?` once the driver and all handles are dropped. Note that `send_headers` accepts owned `Field<Bytes>` (the default type parameter of `Field`), not borrowed `Field<&[u8]>` returned by `Field::new`, and trailing field sections arrive as `Event::Headers` with `Control::Trailers`:
 
 ```rust,ignore
 use std::{cell::RefCell, rc::Rc};
@@ -129,7 +129,7 @@ use bytes::Bytes;
 use iku_semantics::{field::FieldIndexing, status::StatusClass};
 use kasen_record::{ClientRecordOptions, connect};
 use kosuzu::connection::{
-    ConnectionDriver, ConnectionHandle, Control, Event, SharedConnectionDriver,
+    Connection, ConnectionHandle, Control, Event, ConnectionDriver,
 };
 use kosuzu::hpack::Field;
 use kosuzu::wire::Role;
@@ -141,9 +141,9 @@ if tls.alpn() != Some(&b"h2"[..]) {
 }
 
 {
-    let shared = Rc::new(RefCell::new(ConnectionDriver::new(Role::Client, &mut tls)));
-    let driver = SharedConnectionDriver::new(shared.clone())?;
-    let handle = ConnectionHandle::new(shared);
+    let shared = Rc::new(RefCell::new(Connection::new(Role::Client, &mut tls)));
+    let driver = ConnectionDriver::new(shared.clone())?;
+    let handle = ConnectionHandle::new(shared)?;
 
     let drive = async move { Ok::<_, Box<dyn std::error::Error>>(driver.await?) };
     let requests = async move {
@@ -204,19 +204,19 @@ if tls.alpn() != Some(&b"h2"[..]) {
 tls.shutdown().await?;
 ```
 
-On the server side, construct `ConnectionDriver::new(Role::Server, &mut tls)` and accept concurrent request streams with `handle.accept_request().await?`, importing `iku_semantics::head::RequestControl` to inspect `req.method()`, replying with `Field<Bytes>` headers via `stream.send.send_headers(&status, false).await?` and `stream.send.send_data(body, true).await?`, and draining with `handle.send_goaway()?`. See [`crates/kosuzu_connection/tests/https2/exchange.rs`](crates/kosuzu_connection/tests/https2/exchange.rs) for full runnable multiplexed exchanges (concurrent slow and fast streams, dynamic HPACK reuse, Extended CONNECT tunnels, `GOAWAY` drain, and TLS shutdown ordering).
+On the server side, construct `Connection::new(Role::Server, &mut tls)` and accept concurrent request streams with `handle.accept_request().await?`, importing `iku_semantics::head::RequestControl` to inspect `req.method()`, replying with `Field<Bytes>` headers via `stream.send.send_headers(&status, false).await?` and `stream.send.send_data(body, true).await?`, and draining with `handle.send_goaway()?`. See [`crates/kosuzu_connection/tests/https2/exchange.rs`](crates/kosuzu_connection/tests/https2/exchange.rs) for full runnable multiplexed exchanges (concurrent slow and fast streams, dynamic HPACK reuse, Extended CONNECT tunnels, `GOAWAY` drain, and TLS shutdown ordering).
 
 ## Driving a connection
 
-`kosuzu::connection` (`kosuzu_connection`) accepts one duplex `nitori_io` stream. Share `ConnectionDriver::new(role, io)` in an `Rc<RefCell<_>>` or, with the `std` feature, an `Arc<Mutex<_>>`. Poll a single `SharedConnectionDriver` alongside application tasks holding a cloned `ConnectionHandle`. The client calls `open_request()`, and the server calls `accept_request()`, each returning independent `ReceiveEnd` and `SendEnd` halves in a `BidirectionalStream`. A write commits to a two-item queue; bound each application chunk to limit local send memory.
+`kosuzu::connection` (`kosuzu_connection`) accepts one duplex `nitori_io` stream. Share `Connection::new(role, io)` in an `Rc<RefCell<_>>` or, with the `std` feature, an `Arc<Mutex<_>>`. Poll a single `ConnectionDriver` alongside application tasks holding a cloned `ConnectionHandle`. The client calls `open_request()`, and the server calls `accept_request()`, each returning independent `ReceiveEnd` and `SendEnd` halves in a `BidirectionalStream`. A write commits to a two-item queue; bound each application chunk to limit local send memory.
 
-The default connection omits RFC 8441 Extended CONNECT. Select `ConnectionDriver::with_part(role, io, extended_connect::Part::default())` at both ends and wait for `peer_settings()` on the client before sending a protocol-bearing `CONNECT`. Only a server advertises support; `extended_connect::Part::disabled()` keeps the extension installed locally without authorizing requests. `CONNECT` requests cannot carry trailers, and successful `CONNECT` responses switch the stream to bidirectional `DATA`.
+The default connection omits RFC 8441 Extended CONNECT. Select `Connection::with_part(role, io, extended_connect::Part::default())` at both ends and wait for `peer_settings()` on the client before sending a protocol-bearing `CONNECT`. Only a server advertises support; `extended_connect::Part::disabled()` keeps the extension installed locally without authorizing requests. `CONNECT` requests cannot carry trailers, and successful `CONNECT` responses switch the stream to bidirectional `DATA`.
 
 A clean read EOF stops new requests and allows pending responses to flush. If `DATA` still needs flow-control credit that can no longer arrive, the driver reports `DriveError::CreditAtEof` with the affected stream ID.
 
 ### TLS and legacy `h2c` upgrades
 
-After TLS negotiates ALPN `h2`, pass the TLS stream directly to `ConnectionDriver`. To send TLS `close_notify`, pass `&mut stream`, finish the driver and release its handles, then call `stream.shutdown().await` on the TLS stream (HTTP/2 drain can finish before a reciprocal `GOAWAY` arrives). See [`crates/kosuzu_connection/tests/https2/exchange.rs`](crates/kosuzu_connection/tests/https2/exchange.rs) for both shutdown orders and an authenticated Extended CONNECT tunnel.
+After TLS negotiates ALPN `h2`, pass the TLS stream directly to `Connection`. To send TLS `close_notify`, pass `&mut stream`, finish the driver and release its handles, then call `stream.shutdown().await` on the TLS stream (HTTP/2 drain can finish before a reciprocal `GOAWAY` arrives). See [`crates/kosuzu_connection/tests/https2/exchange.rs`](crates/kosuzu_connection/tests/https2/exchange.rs) for both shutdown orders and an authenticated Extended CONNECT tunnel.
 
 For peers using the legacy [HTTP/1.1 upgrade](https://www.rfc-editor.org/rfc/rfc7540#section-3.2), use `kosuzu::connection::h2c`:
 
@@ -241,7 +241,7 @@ For peers using the legacy [HTTP/1.1 upgrade](https://www.rfc-editor.org/rfc/rfc
 
 ## Development
 
-Install [rustup](https://rustup.rs/), Bash, Python 3.11 or later, and `curl` with TLS 1.3 and HTTP/2 support. `rust-toolchain.toml` pins `nightly-2026-12-22` with `rustfmt`, `clippy`, and the `x86_64-unknown-none` target. Nightly language features (`impl_trait_in_assoc_type`) are required by `kosuzu_wire` and `kosuzu_connection`. The HTTPS/2 loopback test binds a TCP listener on IPv4 loopback using public test-only fixtures.
+Install [rustup](https://rustup.rs/), Bash, Python 3.11 or later, and `curl` with TLS 1.3 and HTTP/2 support. `rust-toolchain.toml` pins `nightly-2026-12-22` with `rustfmt`, `clippy`, and the `x86_64-unknown-none` target. Nightly language features (`impl_trait_in_assoc_type`) are required by `kosuzu_connection`. The HTTPS/2 loopback test binds a TCP listener on IPv4 loopback using public test-only fixtures.
 
 Build local API documentation:
 

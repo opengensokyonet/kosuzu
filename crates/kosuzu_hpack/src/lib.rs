@@ -77,6 +77,8 @@
 )]
 
 extern crate alloc;
+#[cfg(test)]
+extern crate std;
 
 use bytes::Bytes;
 use iku_semantics::field::FieldIndexing;

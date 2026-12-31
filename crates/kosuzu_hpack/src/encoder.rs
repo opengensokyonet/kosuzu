@@ -20,13 +20,27 @@ pub enum Huffman {
 }
 
 /// The requested capacity exceeds the peer's limit.
+///
+/// ```compile_fail,E0616
+/// fn overwrite(error: &mut kosuzu_hpack::TableSizeError) {
+///     error.requested = 0;
+/// }
+/// ```
 #[derive(Debug, PartialEq, Eq, snafu::Snafu)]
 #[snafu(display("requested HPACK capacity {requested} exceeds peer limit {limit}"))]
 pub struct TableSizeError {
+    requested: u32,
+    limit: u32,
+}
+impl TableSizeError {
     /// Requested dynamic table capacity.
-    pub requested: u32,
+    pub const fn requested(&self) -> u32 {
+        self.requested
+    }
     /// Maximum permitted capacity.
-    pub limit: u32,
+    pub const fn limit(&self) -> u32 {
+        self.limit
+    }
 }
 
 /// The compression context for all outbound field blocks on a connection.

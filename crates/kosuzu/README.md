@@ -4,31 +4,31 @@ HTTP/2 framing, HPACK header compression, and connection driver for [Open Gensok
 
 `kosuzu` is a thin `no_std` (with `alloc`) umbrella crate re-exporting `kosuzu_wire`, `kosuzu_hpack`, and `kosuzu_connection` behind Cargo features, with `#![forbid(unsafe_code)]`.
 
-> **Early preview (`0.1.0-alpha.1`):** Experimental preview release. Public APIs may change before stability. Nightly Rust is required when `wire` or `connection` is enabled.
+> **Early preview (`0.1.0-alpha.1`):** Experimental preview release. Public APIs may change before stability. Nightly Rust is required when `connection` is enabled.
 
 ## Feature flags
 
 | Feature | Default | Re-exported module | Underlying crate | Notes |
 | --- | --- | --- | --- | --- |
-| `wire` | yes | `kosuzu::wire` | [`kosuzu_wire`](https://docs.rs/kosuzu_wire) | RFC 9113 HTTP/2 framing, settings, preface, and `nitori_io` frame ops. |
+| `wire` | yes | `kosuzu::wire` | [`kosuzu_wire`](https://docs.rs/kosuzu_wire) | RFC 9113 HTTP/2 framing, settings, preface, and payload parsing. |
 | `hpack` | yes | `kosuzu::hpack` | [`kosuzu_hpack`](https://docs.rs/kosuzu_hpack) | RFC 7541 HPACK header block encoder and decoder. |
 | `connection` | yes | `kosuzu::connection` | [`kosuzu_connection`](https://docs.rs/kosuzu_connection) | Multiplexed HTTP/2 connection driver, RFC 8441 Extended CONNECT, and `h2c`. Implies `wire` and `hpack`. |
-| `std` | no | — | — | Enables `kosuzu_connection/std` for a `Send` driver with `Arc<Mutex<_>>`. |
+| `std` | yes | — | — | Enables `kosuzu_connection/std` for a `Send` driver with `Arc<Mutex<_>>`. |
 
 ## Installation
 
-Default `no_std + alloc` features (`wire`, `hpack`, `connection`):
+Default features (`wire`, `hpack`, `connection`, `std`):
 
 ```toml
 [dependencies]
 kosuzu = "0.1.0-alpha.1"
 ```
 
-With `std` enabled for cross-thread `Arc<Mutex<_>>` driving:
+For all three modules in `no_std` with `alloc`:
 
 ```toml
 [dependencies]
-kosuzu = { version = "0.1.0-alpha.1", features = ["std"] }
+kosuzu = { version = "0.1.0-alpha.1", default-features = false, features = ["connection"] }
 ```
 
 HPACK only:
@@ -113,7 +113,7 @@ use bytes::Bytes;
 use iku_semantics::{field::FieldIndexing, status::StatusClass};
 use kasen_record::{ClientRecordOptions, connect};
 use kosuzu::connection::{
-    ConnectionDriver, ConnectionHandle, Control, Event, SharedConnectionDriver,
+    Connection, ConnectionHandle, Control, Event, ConnectionDriver,
 };
 use kosuzu::hpack::Field;
 use kosuzu::wire::Role;
@@ -124,9 +124,9 @@ if tls.alpn() != Some(&b"h2"[..]) {
 }
 
 {
-    let shared = Rc::new(RefCell::new(ConnectionDriver::new(Role::Client, &mut tls)));
-    let driver = SharedConnectionDriver::new(shared.clone())?;
-    let handle = ConnectionHandle::new(shared);
+    let shared = Rc::new(RefCell::new(Connection::new(Role::Client, &mut tls)));
+    let driver = ConnectionDriver::new(shared.clone())?;
+    let handle = ConnectionHandle::new(shared)?;
 
     let drive = async move { Ok::<_, Box<dyn std::error::Error>>(driver.await?) };
     let exchange = async move {

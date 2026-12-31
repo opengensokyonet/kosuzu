@@ -1,436 +1,360 @@
 use crate::{
     ConnectionEnd, ConnectionEndedError, Part as Selection, WaitError,
-    state::{State, Summary},
+    state::{Completed, Interest, State, Summary},
     transport::Transport,
 };
 use alloc::collections::BTreeMap;
-use core::{
-    future::{Pending, pending},
-    mem,
-    task::Waker,
-    time::Duration,
-};
-use kosuzu_wire::Role;
-use nitori_clock::MonotonicClock;
+use core::{mem, pin::pin, task::Waker};
+use kosuzu_wire::{Role, StreamId};
+pub use nitori_driver::host::DriverClaimedError;
 use nitori_driver::{
+    clock::NoClock,
     component::{ArgsOf, Build, Component, Part, PartList},
     composition,
-    driver::{Driver, OperateError, OuterWake, ViewField},
+    driver::{Driver, ViewField},
     export_needs,
+    host::{Deferred, DriverClaim, DriverHost, DriverLifecycle, Termination, Transaction},
     id::Numbered,
     need::{Pos, View},
     nitori_hetero::{List, list},
     part,
     structure::{KeyAddress, NodeKind},
 };
-use nitori_sync::SharedState;
+use nitori_sync::{MutState, SharedState, TurnQueue, Wait, WaitQueue, unwinding::catch};
 
-// All budget and burst limits count work. This composition schedules no timers.
-#[derive(Clone)]
-struct StoppedClock;
-impl MonotonicClock for StoppedClock {
-    type Instant = Duration;
-    type Sleep = Pending<()>;
-    fn now(&self) -> Duration {
-        Duration::ZERO
-    }
-    fn checked_add(&self, at: Duration, by: Duration) -> Option<Duration> {
-        at.checked_add(by)
-    }
-    fn sleep_until(&self, _: Duration) -> Self::Sleep {
-        pending()
-    }
-    fn timer_granularity(&self) -> Duration {
-        Duration::ZERO
-    }
-}
 #[derive(Numbered)]
 struct Root;
 impl NodeKind for Root {
     type Children = List![];
-    type Start = Start;
 }
-struct Start(Option<State>);
 #[derive(Numbered)]
 struct Http;
 part! {
     impl<L> Part<L> for Http {
         type Args=();
-        components [Root: [Protocol]];
+        components [Root: [OutputReady]];
     }
 }
+// The host owns the protocol and its queues under one borrow. Only application
+// actions that need transport work schedule the root. IO runs outside the host.
 #[derive(Numbered)]
-struct Protocol(State);
+struct OutputReady;
 #[export_needs]
-impl<L: PartList<L>> Build<Http, L, Root> for Protocol {
-    fn build<P: Pos>(
-        start: &mut Start,
-        _: &(),
-        _: &ArgsOf<L>,
-        _: View<'_, Self::BuildNeeds, P>,
-    ) -> Self {
-        Self(start.0.take().expect("one HTTP component per root"))
+impl<L: PartList<L>> Build<Http, L, Root> for OutputReady {
+    fn build<P: Pos>(_: &mut (), _: &(), _: &ArgsOf<L>, _: View<'_, Self::BuildNeeds, P>) -> Self {
+        Self
     }
 }
 #[export_needs]
-impl<L: PartList<L>> Component<Http, L, Root> for Protocol {}
+impl<L: PartList<L>> Component<Http, L, Root> for OutputReady {}
 struct Http2;
 composition! {
-    impl for Http2: Root, StoppedClock, u8;
+    impl for Http2: Root, NoClock, u8;
     parts [Http];
     views { RootView for Root; }
 }
 
-/// Host-selected shared cell. Clones must refer to the same driver.
-pub trait SharedConnection:
-    SharedState<State = ConnectionDriver<Self::Io, Self::Parts>> + Clone
-{
+/// Mutable access to one passive HTTP/2 connection, with or without sharing.
+/// Implemented automatically for wrappers such as [`nitori_sync::Exclusive`].
+pub trait ConnectionState: MutState<State = Connection<Self::Io, Self::Parts>> {
     /// Single duplex transport.
     type Io;
     /// Static protocol selection.
     type Parts: Selection;
 }
-impl<S, I, P: Selection> SharedConnection for S
+impl<S, I, P: Selection> ConnectionState for S
 where
-    S: SharedState<State = ConnectionDriver<I, P>> + Clone,
+    S: MutState<State = Connection<I, P>>,
 {
     type Io = I;
     type Parts = P;
 }
 
-/// Shared protocol tree. The IO is transferred once to the polling future.
-pub struct ConnectionDriver<I, P: Selection = ()> {
-    io: Option<I>,
-    role: Role,
-    part: P,
-    tree: Option<Driver<Http2>>,
-    pub(crate) summary: Summary,
-    pub(crate) upgrade: Option<kosuzu_wire::StreamId>,
-    waiters: Waiters,
-    pub(crate) completed: crate::state::Completed,
+/// Application access to a connection. If the wrapper supports cloning,
+/// every clone must refer to the same state.
+pub trait SharedConnection: ConnectionState + SharedState {}
+impl<S: ConnectionState + SharedState> SharedConnection for S {}
+
+/// Passive HTTP/2 state. Choose the access wrapper before claiming the driver.
+///
+/// ```
+/// use kosuzu_connection::{Connection, ConnectionDriver};
+/// use kosuzu_wire::Role;
+/// use nitori_sync::Exclusive;
+/// fn claim<I>(io: I) {
+///     let connection = Connection::new(Role::Client, io);
+///     let driver = ConnectionDriver::new(Exclusive::new(connection)).unwrap();
+///     drop(driver);
+/// }
+/// ```
+#[must_use = "claim the connection with ConnectionDriver::new"]
+pub struct Connection<I, P: Selection = ()> {
+    host: DriverHost<Http2, Lifecycle<I>>,
+    part: core::marker::PhantomData<P>,
 }
-impl<I> ConnectionDriver<I> {
+impl<I> Connection<I> {
     /// Construct a connection with only RFC 9113 enabled.
     pub fn new(role: Role, io: I) -> Self {
         Self::with_part(role, io, ())
     }
 }
-impl<I, P: Selection> ConnectionDriver<I, P> {
+impl<I, P: Selection> Connection<I, P> {
     /// Install a static protocol part before sending the preface.
+    #[must_use = "claim the configured connection with ConnectionDriver::new"]
     pub fn with_part(role: Role, io: I, part: P) -> Self {
         let enabled = P::EXTENDED && part.enabled();
         Self::from_state(io, part, State::new(role, enabled), None)
     }
-    pub(crate) fn from_state(
-        io: I,
-        part: P,
-        state: State,
-        upgrade: Option<kosuzu_wire::StreamId>,
-    ) -> Self {
+    pub(crate) fn from_state(io: I, part: P, state: State, upgrade: Option<StreamId>) -> Self {
         let role = if state.client() {
             Role::Client
         } else {
             Role::Server
         };
-        let summary = state.summary;
-        let tree = Driver::new(StoppedClock, Start(Some(state)), list![()], 0);
-        Self {
-            io: Some(io),
-            role,
-            part,
-            tree: Some(tree),
-            summary,
+        let lifecycle = Lifecycle {
+            transport: Some(Transport::new(io, role, part)),
+            summary: state.summary,
+            active: Some(state),
             upgrade,
-            waiters: Waiters::default(),
-            completed: BTreeMap::new(),
+            completed: Completed::new(),
+            waiters: BTreeMap::new(),
+            open: TurnQueue::new(),
+            accept: TurnQueue::new(),
+        };
+        Self {
+            part: core::marker::PhantomData,
+            host: DriverHost::new(Driver::new(NoClock, (), list![()], 0), lifecycle),
+        }
+    }
+    pub(crate) fn open_queue(&mut self) -> &mut TurnQueue {
+        &mut self.host.lifecycle_mut().open
+    }
+    pub(crate) fn accept_queue(&mut self) -> &mut TurnQueue {
+        &mut self.host.lifecycle_mut().accept
+    }
+    pub(crate) fn claimed(&self) -> bool {
+        self.host.claimed()
+    }
+    pub(crate) fn summary(&self) -> Summary {
+        self.host.lifecycle().summary
+    }
+    pub(crate) fn take_upgrade(&mut self) -> Option<StreamId> {
+        self.host.lifecycle_mut().upgrade.take()
+    }
+    pub(crate) fn completed(&mut self) -> &mut Completed {
+        &mut self.host.lifecycle_mut().completed
+    }
+}
+
+struct Lifecycle<I> {
+    transport: Option<Transport<I>>,
+    active: Option<State>,
+    summary: Summary,
+    upgrade: Option<StreamId>,
+    completed: Completed,
+    // At most two interests per retained stream, plus admission, SETTINGS
+    // and the one outstanding PING. Empty queues leave the map immediately.
+    waiters: BTreeMap<Interest, Slot>,
+    open: TurnQueue,
+    accept: TurnQueue,
+}
+impl<I> DriverLifecycle<Http2> for Lifecycle<I> {
+    fn terminated(&mut self, reason: Termination, deferred: &mut Deferred<'_, Http2>) {
+        let end = match reason {
+            Termination::Panicked => ConnectionEnd::Panicked,
+            Termination::DriverDropped => ConnectionEnd::DriverDropped,
+            Termination::Completed | Termination::Ended => {
+                self.summary.end.unwrap_or(ConnectionEnd::Drained)
+            }
+        };
+        self.summary.end = Some(end);
+        self.open.close(deferred.wakes());
+        self.accept.close(deferred.wakes());
+        for slot in self.waiters.values_mut() {
+            slot.queue.close(deferred.wakes());
+        }
+        self.waiters.clear();
+        if let Some(mut state) = self.active.take() {
+            if !matches!(end, ConnectionEnd::DriverDropped | ConnectionEnd::Panicked) {
+                self.completed = state.completed();
+            }
+            deferred.later().discard(state);
         }
     }
 }
-/// A second polling future was requested for one connection.
-#[derive(Debug, snafu::Snafu)]
-#[snafu(display("connection driver already claimed"))]
-pub struct DriverClaimedError;
 
-/// Poll this future for the lifetime of the connection. Cancellation tears
-/// down the protocol tree and wakes all waiters. The transport is always
-/// polled and dropped outside the shared cell.
-pub struct SharedConnectionDriver<S: SharedConnection> {
-    pub(crate) shared: S,
+// Project the private host without exposing the polling right through Connection.
+struct Access<S>(S);
+impl<S: ConnectionState> MutState for Access<S> {
+    type State = DriverHost<Http2, Lifecycle<S::Io>>;
+    fn with_mut<R>(&mut self, op: impl FnOnce(&mut Self::State) -> R) -> R {
+        self.0.with_mut(|connection| op(&mut connection.host))
+    }
+}
+
+/// The unique polling future for one connection. Dropping it while live
+/// publishes [`ConnectionEnd::DriverDropped`] and wakes all waiters.
+/// Transport polling and destruction take place outside the state borrow.
+#[must_use = "poll the driver, dropping it terminates the connection"]
+pub struct ConnectionDriver<S: ConnectionState> {
+    pub(crate) access: DriverAccess<S>,
     pub(crate) transport: Option<Transport<S::Io>>,
 }
-impl<S: SharedConnection> SharedConnectionDriver<S> {
-    /// Take the single IO owner from the cell.
-    pub fn new(shared: S) -> Result<Self, DriverClaimedError> {
-        let (io, role, part) = shared
-            .with(|d| d.io.take().map(|io| (io, d.role, d.part)))
-            .ok_or(DriverClaimedError)?;
+pub(crate) struct DriverAccess<S: ConnectionState>(DriverClaim<Access<S>, Http2, Lifecycle<S::Io>>);
+impl<S: ConnectionState> ConnectionDriver<S> {
+    /// Claim the transport once. A second claim fails even after termination.
+    pub fn new(state: S) -> Result<Self, DriverClaimedError> {
+        let mut claim = DriverHost::claim(Access(state))?;
+        let transport = claim.transact(|tx| tx.update(|life, _| life.transport.take()));
         Ok(Self {
-            shared,
-            transport: Some(Transport::new(io, role, part)),
+            access: DriverAccess(claim),
+            transport,
         })
     }
 }
-impl<S: SharedConnection> Drop for SharedConnectionDriver<S> {
-    fn drop(&mut self) {
-        if self.transport.is_some() {
-            finish(&self.shared, ConnectionEnd::DriverDropped)
-        }
-    }
-}
-#[derive(Default)]
-struct Waiters {
-    last: u64,
-    tasks: BTreeMap<u64, Waker>,
-}
-// All values in this packet outlive SharedState::with, including during unwind.
-#[derive(Default)]
-struct Released {
-    outer: OuterWake,
-    wake: BTreeMap<u64, Waker>,
-    retired: Option<Waker>,
-    tree: Option<Driver<Http2>>,
-}
-impl Drop for Released {
-    fn drop(&mut self) {
-        #[cfg(any(feature = "std", test))]
-        {
-            let unwinding = std::thread::panicking();
-            let mut first: Option<alloc::boxed::Box<dyn core::any::Any + Send>> = None;
-            let mut run = |step: &mut dyn FnMut()| {
-                if let Err(payload) = std::panic::catch_unwind(core::panic::AssertUnwindSafe(step))
-                {
-                    if !unwinding && first.is_none() {
-                        first = Some(payload);
-                    } else if let Err(nested) =
-                        std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| drop(payload)))
-                    {
-                        mem::forget(nested);
-                    }
-                }
-            };
-            for (_, w) in mem::take(&mut self.wake) {
-                let mut w = Some(w);
-                run(&mut || {
-                    if let Some(w) = w.take() {
-                        w.wake();
-                    }
-                });
-            }
-            if let Some(retired) = self.retired.take() {
-                let mut retired = Some(retired);
-                run(&mut || drop(retired.take()));
-            }
-            if let Some(tree) = self.tree.take() {
-                let mut tree = Some(tree);
-                run(&mut || drop(tree.take()));
-            }
-            let mut outer = Some(mem::take(&mut self.outer));
-            run(&mut || drop(outer.take()));
-            if let Some(payload) = first {
-                std::panic::resume_unwind(payload);
-            }
-        }
-        #[cfg(not(any(feature = "std", test)))]
-        {
-            for (_, w) in mem::take(&mut self.wake) {
-                w.wake()
-            }
-        }
-    }
-}
-pub(crate) fn finish<S: SharedConnection>(shared: &S, end: ConnectionEnd) {
-    let mut out = Released::default();
-    shared.with(|d| {
-        if let Some(mut tree) = d.tree.take() {
-            if matches!(
-                end,
-                ConnectionEnd::Eof
-                    | ConnectionEnd::Drained
-                    | ConnectionEnd::Failed(_)
-                    | ConnectionEnd::Transport
-            ) {
-                let _ = tree.with_deferred_wake(&mut out.outer).operate(
-                    &KeyAddress::here(),
-                    |mut view| {
-                        d.completed = ViewField::<Protocol>::field_mut(&mut view).0.completed();
-                    },
-                );
-            }
-            d.summary.end = Some(end);
-            out.wake = mem::take(&mut d.waiters.tasks);
-            out.tree = Some(tree);
-        }
-    });
-    if let Some(tree) = &mut out.tree {
-        tree.with_deferred_wake(&mut out.outer).end()
-    }
-}
-struct PanicGuard<'a, S: SharedConnection>(pub Option<&'a S>);
-impl<S: SharedConnection> Drop for PanicGuard<'_, S> {
-    fn drop(&mut self) {
-        if let Some(s) = self.0 {
-            finish(s, ConnectionEnd::Panicked)
-        }
-    }
-}
-pub(crate) fn guarded<S: SharedConnection, T>(shared: &S, operation: impl FnOnce() -> T) -> T {
-    let mut guard = PanicGuard(Some(shared));
-    let result = operation();
-    guard.0 = None;
-    result
-}
-pub(crate) fn register_driver<S: SharedConnection>(s: &S, w: Waker) {
-    let mut slot = OuterWake::new();
-    let mut w = Some(w);
-    guarded(s, || {
-        s.with(|d| {
-            if let Some(tree) = &mut d.tree {
-                let _ = tree
-                    .with_deferred_wake(&mut slot)
-                    .poll(w.take().expect("single poll"));
-            }
+impl<S: ConnectionState> DriverAccess<S> {
+    pub(crate) fn register(&mut self, task: Waker) -> Option<ConnectionEnd> {
+        self.0.transact_claim(|tx| {
+            let _ = tx.poll(task);
+            tx.host().lifecycle().summary.end
         })
-    });
+    }
+    pub(crate) fn finish(&mut self, end: ConnectionEnd) {
+        self.0.transact(|tx| {
+            tx.update(|life, _| {
+                life.summary.end.get_or_insert(end);
+            });
+            tx.end();
+        });
+    }
+    pub(crate) fn operate<T>(
+        &mut self,
+        f: impl FnOnce(&mut State) -> Result<T, ConnectionEndedError>,
+    ) -> Result<T, ConnectionEndedError> {
+        let mut f = Some(f);
+        self.0.transact(|tx| {
+            access(tx, false, |state| {
+                f.take().expect("one transport operation")(state)
+            })
+        })
+    }
+    fn stop(&mut self, reason: Termination) {
+        self.0.transact_claim(|tx| tx.stop(reason));
+    }
+    pub(crate) fn guarded<T>(&mut self, operation: impl FnOnce() -> T) -> T {
+        struct Guard<'a, S: ConnectionState>(&'a mut DriverAccess<S>);
+        impl<S: ConnectionState> Drop for Guard<'_, S> {
+            fn drop(&mut self) {
+                let _ = catch(|| self.0.stop(Termination::Panicked));
+            }
+        }
+        let guard = Guard(self);
+        let result = operation();
+        mem::forget(guard);
+        result
+    }
 }
-fn access<S: SharedConnection, T, E: From<ConnectionEndedError>>(
-    s: &S,
-    f: impl FnOnce(&mut State) -> Result<T, E>,
-    after: impl FnOnce(&mut Waiters, &mut Released, &T) -> Result<(), E>,
-) -> Result<T, E> {
-    // On unwind publish the terminal summary before dispatching either
-    // batch of notifications, including the deferred driver wake.
-    let mut out = Released::default();
-    let mut guard = PanicGuard(Some(s));
-    let mut failed = false;
-    let result = s.with(|d| {
-        let Some(tree) = &mut d.tree else {
+impl<S: ConnectionState> Drop for ConnectionDriver<S> {
+    fn drop(&mut self) {
+        // Publish before transport drop. A failing waiter must not escape Drop.
+        let _ = catch(|| self.access.stop(Termination::DriverDropped));
+    }
+}
+
+fn access<I, T>(
+    tx: &mut Transaction<'_, '_, Http2, Lifecycle<I>>,
+    application: bool,
+    f: impl FnOnce(&mut State) -> Result<T, ConnectionEndedError>,
+) -> Result<T, ConnectionEndedError> {
+    let mut drive = false;
+    let result = tx.update(|life, deferred| {
+        let Some(state) = &mut life.active else {
             return Err(ConnectionEndedError {
-                end: d.summary.end.expect("retained end"),
-            }
-            .into());
+                end: life.summary.end.expect("terminal summary"),
+            });
         };
-        let value = match tree.with_deferred_wake(&mut out.outer).operate(
-            &KeyAddress::here(),
-            |mut view| {
-                let state = &mut ViewField::<Protocol>::field_mut(&mut view).0;
-                let result = f(state);
-                d.summary = state.summary;
-                if mem::take(&mut state.changed) {
-                    out.wake = mem::take(&mut d.waiters.tasks)
+        let result = f(state);
+        life.summary = state.summary;
+        if mem::take(&mut state.changed) {
+            life.waiters.retain(|interest, slot| {
+                if state.ready(*interest) {
+                    slot.queue.wake_all(deferred.wakes());
+                    false
+                } else {
+                    true
                 }
-                if mem::take(&mut state.drive) {
-                    let w = ViewField::<Protocol>::waker(&view);
-                    view.wakes.wake(&w, 0);
-                }
-                result
-            },
-        ) {
-            Ok(Some(value)) => value?,
-            Err(OperateError::Panicked | OperateError::Ended) | Ok(None) => {
-                // A previous entry may have unwound before its outer
-                // guard could take the tree. Finish outside this borrow.
-                failed = true;
-                return Err(ConnectionEndedError {
-                    end: ConnectionEnd::Panicked,
-                }
-                .into());
+            });
+            if state.draining() {
+                life.open.close(deferred.wakes());
+                life.accept.close(deferred.wakes());
             }
-        };
-        after(&mut d.waiters, &mut out, &value)?;
-        Ok(value)
+        }
+        drive = mem::take(&mut state.drive);
+        result
     });
-    guard.0 = None;
-    if failed {
-        finish(s, ConnectionEnd::Panicked)
+    if application && drive {
+        let _ = tx.operate(&KeyAddress::here(), |view| {
+            let w = ViewField::<OutputReady>::waker(&view);
+            view.wakes.wake(&w, 0);
+        });
     }
-    drop(out);
     result
 }
+
 pub(crate) fn operate<S: SharedConnection, T>(
     s: &S,
     f: impl FnOnce(&mut State) -> Result<T, ConnectionEndedError>,
 ) -> Result<T, ConnectionEndedError> {
-    access(s, f, |_, _, _| Ok(()))
-}
-struct Registration<'a, S: SharedConnection> {
-    shared: &'a S,
-    key: Option<u64>,
-}
-impl<S: SharedConnection> Drop for Registration<'_, S> {
-    fn drop(&mut self) {
-        if let Some(k) = self.key {
-            drop(self.shared.with(|d| d.waiters.tasks.remove(&k)))
-        }
-    }
-}
-pub(crate) async fn wait<S: SharedConnection, T, E: From<WaitError>>(
-    s: &S,
-    mut f: impl FnMut(&mut State) -> Result<Option<T>, E>,
-) -> Result<T, E> {
-    use core::task::Poll;
-    let mut reg = Registration {
-        shared: s,
-        key: None,
-    };
-    core::future::poll_fn(|cx| {
-        let mut w = Some(cx.waker().clone());
-        let result = access::<_, _, WaitError>(
-            s,
-            |state| Ok(f(state)),
-            |waiters, out, value| {
-                if matches!(value, Ok(None)) {
-                    let key = match reg.key {
-                        Some(k) => k,
-                        None => {
-                            waiters.last = waiters
-                                .last
-                                .checked_add(1)
-                                .ok_or(WaitError::WaitKeysExhausted)?;
-                            reg.key = Some(waiters.last);
-                            waiters.last
-                        }
-                    };
-                    out.retired = waiters
-                        .tasks
-                        .insert(key, w.take().expect("one registration"));
-                }
-                Ok(())
-            },
-        )?;
-        match result? {
-            Some(value) => Poll::Ready(Ok(value)),
-            None => Poll::Pending,
-        }
+    // A stopped host skips the operation. Keep its captures outside the borrow.
+    let mut f = Some(f);
+    DriverHost::transact(Access(s), |tx| {
+        access(tx, true, |state| {
+            f.take().expect("one application operation")(state)
+        })
     })
-    .await
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use alloc::rc::Rc;
-    use core::{
-        cell::RefCell,
-        pin::pin,
-        task::{Context, Poll},
-    };
-    #[test]
-    fn wait_key_exhaustion_never_replaces_a_live_operation() {
-        let mut driver = ConnectionDriver::new(Role::Server, ());
-        driver.waiters.last = u64::MAX - 1;
-        let shared = Rc::new(RefCell::new(driver));
-        let mut first = pin!(wait(&shared, State::accept));
-        let mut second = pin!(wait(&shared, State::accept));
-        let mut cx = Context::from_waker(Waker::noop());
-        assert!(first.as_mut().poll(&mut cx).is_pending());
-        assert!(matches!(
-            second.as_mut().poll(&mut cx),
-            Poll::Ready(Err(crate::AcceptRequestError::Wait {
-                source: WaitError::WaitKeysExhausted
-            }))
-        ));
-        assert!(first.as_mut().poll(&mut cx).is_pending());
-        assert_eq!(shared.borrow().waiters.tasks.len(), 1);
+#[derive(Default)]
+struct Slot {
+    queue: WaitQueue,
+    ready: bool,
+}
+
+// Wait takes a function pointer for its queue. Project a dynamic stream or
+// nonce here, rechecking readiness in the same borrow that links the node.
+struct Registration<'a, S>(&'a S, Interest);
+impl<S: SharedConnection> MutState for Registration<'_, S> {
+    type State = Slot;
+    fn with_mut<R>(&mut self, op: impl FnOnce(&mut Slot) -> R) -> R {
+        self.with(op)
+    }
+}
+impl<S: SharedConnection> SharedState for Registration<'_, S> {
+    fn with<R>(&self, op: impl FnOnce(&mut Slot) -> R) -> R {
+        self.0.with(|connection| {
+            let life = connection.host.lifecycle_mut();
+            let slot = life.waiters.entry(self.1).or_default();
+            slot.ready = life.active.as_ref().is_none_or(|state| state.ready(self.1));
+            let result = op(slot);
+            if slot.queue.is_empty() {
+                life.waiters.remove(&self.1);
+            }
+            result
+        })
+    }
+}
+
+pub(crate) async fn wait<S: SharedConnection, T, E: From<WaitError>>(
+    s: &S,
+    interest: Interest,
+    mut f: impl FnMut(&mut State) -> Result<Option<T>, E>,
+) -> Result<T, E> {
+    loop {
+        if let Some(value) = operate(s, |state| Ok(f(state))).map_err(WaitError::from)?? {
+            return Ok(value);
+        }
+        let mut node = pin!(Wait::new(Registration(s, interest), |slot| &mut slot.queue));
+        core::future::poll_fn(|cx| node.as_mut().poll_if(cx, |slot| !slot.ready)).await;
     }
 }
 

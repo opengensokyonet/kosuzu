@@ -8,18 +8,39 @@ use snafu::Snafu;
 /// The 24 octets a client sends before its initial SETTINGS frame.
 pub const CLIENT_CONNECTION_PREFACE: &[u8; 24] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
+/// The first byte that differs from [`CLIENT_CONNECTION_PREFACE`].
+///
+/// ```compile_fail,E0616
+/// fn overwrite(error: &mut kosuzu_wire::preface::PrefaceMismatchError) {
+///     error.offset = 0;
+/// }
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
+#[snafu(display("unexpected client preface byte {received:#04x} at offset {offset}"))]
+pub struct PrefaceMismatchError {
+    offset: usize,
+    received: u8,
+}
+impl PrefaceMismatchError {
+    /// Zero-based index of the differing byte within the client preface.
+    pub const fn offset(&self) -> usize {
+        self.offset
+    }
+    /// The received byte, distinct from the expected byte at [`Self::offset`].
+    pub const fn received(&self) -> u8 {
+        self.received
+    }
+}
+
 /// The client sent an invalid or incomplete connection prefix.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
 #[snafu(module)]
 pub enum PrefaceError {
     /// The first octet that differed from [`CLIENT_CONNECTION_PREFACE`].
-    #[non_exhaustive]
-    #[snafu(display("unexpected client preface byte {received:#04x} at offset {offset}"))]
+    #[snafu(transparent)]
     Mismatch {
-        /// The zero-based offset of the differing octet.
-        offset: usize,
-        /// The octet received at that offset.
-        received: u8,
+        /// Position and actual byte of the first mismatch.
+        source: PrefaceMismatchError,
     },
     /// The connection ended before the entire prefix arrived.
     #[non_exhaustive]
@@ -73,7 +94,9 @@ impl Preface {
             }
             let received = input.get_u8();
             if received != expected {
-                let error = PrefaceError::Mismatch { offset, received };
+                let error = PrefaceError::Mismatch {
+                    source: PrefaceMismatchError { offset, received },
+                };
                 self.matched = Err(error);
                 return Err(error);
             }
@@ -154,13 +177,11 @@ mod tests {
             let error = preface.feed(&mut input).unwrap_err();
             assert_eq!(preface.remaining(), 0);
             assert_eq!(error.error_code(), ErrorCode::PROTOCOL_ERROR);
-            assert_eq!(
-                error,
-                PrefaceError::Mismatch {
-                    offset,
-                    received: bytes[offset]
-                }
-            );
+            let PrefaceError::Mismatch { source } = error else {
+                panic!()
+            };
+            assert_eq!(source.offset(), offset);
+            assert_eq!(source.received(), bytes[offset]);
             assert_eq!(input, &bytes[offset + 1..]);
             assert_eq!(preface.feed(&mut input), Err(error));
             assert_eq!(input, &bytes[offset + 1..]);

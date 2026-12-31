@@ -19,6 +19,7 @@ pub(crate) const WINDOW: i64 = 65535;
 const MAX: i64 = 0x7fff_ffff;
 const BUDGET: usize = 1024 * 1024;
 const STREAMS: usize = 100;
+const OUTPUT_ITEMS: usize = 2;
 const LIST: usize = 65536;
 const ZERO: StreamId = StreamId::ZERO;
 
@@ -191,6 +192,16 @@ impl Bursts {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Interest {
+    Open,
+    Accept,
+    Settings,
+    Ping([u8; 8]),
+    Read(StreamId),
+    Write(StreamId),
+}
+
 pub(crate) struct State {
     role: Role,
     pub summary: Summary,
@@ -225,6 +236,7 @@ impl State {
     pub fn new(role: Role, enabled: bool) -> Self {
         Self::with_encoder(role, enabled, Encoder::new(4096))
     }
+    #[must_use = "use the state with its negotiated compression context"]
     pub fn with_encoder(role: Role, enabled: bool, encoder: Encoder) -> Self {
         Self {
             role,
@@ -275,18 +287,39 @@ impl State {
     fn peer(&self) -> PeerSettings {
         self.summary.peer.unwrap_or_default()
     }
+    pub fn draining(&self) -> bool {
+        self.peer_eof || self.draining.is_some() || self.summary.goaway.is_some()
+    }
+    fn has_capacity(&self) -> bool {
+        self.streams.len() < STREAMS
+            && self.streams.values().filter(|s| s.active()).count()
+                < self.peer().max_concurrent_streams as usize
+    }
+    pub fn ready(&self, interest: Interest) -> bool {
+        match interest {
+            Interest::Open => self.draining() || self.next.is_none() || self.has_capacity(),
+            Interest::Accept => self.draining() || !self.incoming.is_empty(),
+            Interest::Settings => self.summary.peer.is_some(),
+            Interest::Ping(nonce) => self.ping != Some(nonce),
+            Interest::Read(id) => self.streams.get(&id).is_none_or(|s| {
+                s.reset.is_some()
+                    || !s.input.is_empty()
+                    || s.message.phase(!self.client()) == Phase::Closed
+            }),
+            Interest::Write(id) => self.streams.get(&id).is_none_or(|s| {
+                s.reset.is_some() || s.stopped.is_some() || s.output.len() < OUTPUT_ITEMS
+            }),
+        }
+    }
     pub fn open(&mut self) -> Result<Option<StreamId>, OpenRequestError> {
         if !self.client() {
             return Err(OpenRequestError::NotClient);
         }
-        if self.peer_eof || self.draining.is_some() || self.summary.goaway.is_some() {
+        if self.draining() {
             return Err(OpenRequestError::Draining);
         }
         let id = self.next.ok_or(OpenRequestError::StreamIdsExhausted)?;
-        if self.streams.len() >= STREAMS
-            || self.streams.values().filter(|s| s.active()).count()
-                >= self.peer().max_concurrent_streams as usize
-        {
+        if !self.has_capacity() {
             return Ok(None);
         }
         self.next = id.checked_next();
@@ -303,7 +336,7 @@ impl State {
             }
             return Ok(Some(id));
         }
-        if self.peer_eof || self.draining.is_some() || self.summary.goaway.is_some() {
+        if self.draining() {
             return Err(AcceptRequestError::Draining);
         }
         Ok(None)
@@ -410,7 +443,7 @@ impl State {
         if let Some(code) = s.stopped {
             return Err(StreamError::Reset { code }.into());
         }
-        if s.output.len() >= 2 {
+        if s.output.len() >= OUTPUT_ITEMS {
             return Ok(None);
         }
         let mut message = s.message;

@@ -12,10 +12,10 @@
 //! Claim the half-closed first stream with
 //! [ConnectionHandle::take_upgrade_stream](crate::ConnectionHandle::take_upgrade_stream).
 //! Subsequent open and accept operations start at stream 3.
-//! Use [ConnectionDriver::new] for prior knowledge or ALPN `h2`.
+//! Use [Connection::new] for prior knowledge or ALPN `h2`.
 
 use crate::{
-    ConnectionDriver, Part, PeerSettings,
+    Connection, Part, PeerSettings,
     message::MethodClass,
     state::{State, Withdrawn, settings_payload},
 };
@@ -158,10 +158,10 @@ pub fn client_settings() -> bytes::Bytes {
 
 /// Resume after receiving 101 for a non-CONNECT request. Use the
 /// [client_settings] payload in the original HTTP/1.1 exchange.
-pub fn client<I, P: Part>(io: I, method: UpgradeMethod, part: P) -> ConnectionDriver<I, P> {
+pub fn client<I, P: Part>(io: I, method: UpgradeMethod, part: P) -> Connection<I, P> {
     let mut state = State::new(Role::Client, P::EXTENDED && part.enabled());
     let id = state.upgrade(method.0);
-    ConnectionDriver::from_state(io, part, state, Some(id))
+    Connection::from_state(io, part, state, Some(id))
 }
 
 /// Resume after sending 101 for a non-CONNECT request. Decode the field
@@ -171,7 +171,7 @@ pub fn server<I, P: Part>(
     io: I,
     method: UpgradeMethod,
     settings: ServerSettings<P>,
-) -> ConnectionDriver<I, P> {
+) -> Connection<I, P> {
     let ServerSettings {
         part,
         peer,
@@ -180,5 +180,5 @@ pub fn server<I, P: Part>(
     let mut state = State::with_encoder(Role::Server, P::EXTENDED && part.enabled(), encoder);
     state.summary.peer = Some(peer);
     let id = state.upgrade(method.0);
-    ConnectionDriver::from_state(io, part, state, Some(id))
+    Connection::from_state(io, part, state, Some(id))
 }

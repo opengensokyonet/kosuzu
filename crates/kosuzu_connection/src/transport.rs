@@ -1,6 +1,6 @@
 use crate::{
-    ConnectionEnd, Part, ProtocolError, SharedConnection, SharedConnectionDriver,
-    driver::{finish, guarded, operate, register_driver},
+    ConnectionDriver, ConnectionEnd, ConnectionState, Part, ProtocolError,
+    driver::DriverAccess,
     state::{Commit, Input, Output, initial},
 };
 
@@ -82,9 +82,9 @@ impl<I: Receiver + Unpin> Transport<I>
 where
     I::Family: Read<Metadata = ()> + Write<(), Report = ()> + Flush,
 {
-    fn drive<S: SharedConnection<Io = I>>(
+    fn drive<S: ConnectionState<Io = I>>(
         &mut self,
-        shared: &S,
+        access: &mut DriverAccess<S>,
         cx: &mut Context<'_>,
     ) -> Poll<Outcome<I::Family>> {
         // Bound work even when both halves are permanently ready. Each
@@ -94,7 +94,7 @@ where
         for _ in 0..128 {
             let mut progress = false;
             if !blocked && !self.dirty && self.output.bytes.is_empty() && self.closing.is_none() {
-                let next = operate(shared, |s| {
+                let next = access.operate(|s| {
                     Ok(if let Some(error) = s.failure.take() {
                         let bytes = s.fatal::<S::Parts>(error.code());
                         self.closing = Some(error);
@@ -105,11 +105,11 @@ where
                 });
                 match next {
                     Ok(bytes) => self.output = bytes,
-                    Err(_) => return Poll::Ready(Ok(ConnectionEnd::Panicked)),
+                    Err(err) => return Poll::Ready(Ok(err.end)),
                 }
             }
             if !blocked && !self.output.bytes.is_empty() {
-                let result = guarded(shared, || {
+                let result = access.guarded(|| {
                     let view = pin!(Pin::new(&mut self.io).view());
                     I::Family::poll_write(view, cx, &mut self.output.bytes, &())
                 });
@@ -127,7 +127,7 @@ where
                         self.dirty = true;
                         if self.preface && self.output.bytes.is_empty() {
                             self.preface = false;
-                            let _ = operate(shared, |s| {
+                            let _ = access.operate(|s| {
                                 s.advertised = !s.client() && s.enabled;
                                 Ok(())
                             });
@@ -140,7 +140,7 @@ where
                             Commit::Fixed
                         };
                         if !matches!(commit, Commit::Fixed) {
-                            let _ = operate(shared, |s| {
+                            let _ = access.operate(|s| {
                                 s.commit(commit);
                                 Ok(())
                             });
@@ -153,7 +153,7 @@ where
                 }
             }
             if !blocked && self.dirty && self.output.bytes.is_empty() {
-                let result = guarded(shared, || {
+                let result = access.guarded(|| {
                     let view = pin!(Pin::new(&mut self.io).view());
                     I::Family::poll_flush(view, cx)
                 });
@@ -173,7 +173,7 @@ where
                     return Poll::Ready(Err(DriveError::Protocol { source }));
                 }
                 if self.read_eof {
-                    let end = operate(shared, |s| {
+                    let end = access.operate(|s| {
                         Ok(if s.failure.is_some() {
                             None
                         } else if s.output_finished() {
@@ -183,21 +183,25 @@ where
                                 .map(|id| Err(DriveError::CreditAtEof { id }))
                         })
                     });
-                    if let Ok(Some(outcome)) = end {
-                        return Poll::Ready(outcome);
+                    match end {
+                        Ok(Some(outcome)) => return Poll::Ready(outcome),
+                        Ok(None) => {}
+                        Err(err) => return Poll::Ready(Ok(err.end)),
                     }
                 }
                 if !self.read_eof
-                    && operate(shared, |s| Ok(s.failure.is_none() && s.drained())).unwrap_or(false)
+                    && access
+                        .operate(|s| Ok(s.failure.is_none() && s.drained()))
+                        .unwrap_or(false)
                 {
                     return Poll::Ready(Ok(ConnectionEnd::Drained));
                 }
             }
             if !self.read_eof
                 && self.closing.is_none()
-                && operate(shared, |s| Ok(s.failure.is_none())).unwrap_or(false)
+                && access.operate(|s| Ok(s.failure.is_none())).unwrap_or(false)
             {
-                let read = guarded(shared, || {
+                let read = access.guarded(|| {
                     let view = pin!(Pin::new(&mut self.io).view());
                     I::Family::poll_read(view, cx, &mut buf.as_mut_slice())
                 });
@@ -207,14 +211,16 @@ where
                         return Poll::Ready(Err(DriveError::Read { source }));
                     }
                     Poll::Ready(Ok(None)) => {
-                        let complete = operate(shared, |s| {
+                        let complete = match access.operate(|s| {
                             if !self.input.complete(s) || !s.input_finished() {
                                 return Ok(false);
                             }
                             s.peer_finished();
                             Ok(true)
-                        })
-                        .unwrap_or(false);
+                        }) {
+                            Ok(complete) => complete,
+                            Err(err) => return Poll::Ready(Ok(err.end)),
+                        };
                         if !complete {
                             return Poll::Ready(Err(DriveError::Protocol {
                                 source: ProtocolError::Truncated,
@@ -224,7 +230,7 @@ where
                         progress = true;
                     }
                     Poll::Ready(Ok(Some(segment))) => {
-                        let _ = operate(shared, |s| {
+                        let _ = access.operate(|s| {
                             if let Err(error) =
                                 self.input.feed::<S::Parts>(s, &buf[..segment.count.get()])
                             {
@@ -244,8 +250,8 @@ where
         Poll::Pending
     }
 }
-impl<S: SharedConnection> Unpin for SharedConnectionDriver<S> where S::Io: Unpin {}
-impl<S: SharedConnection> Future for SharedConnectionDriver<S>
+impl<S: ConnectionState> Unpin for ConnectionDriver<S> where S::Io: Unpin {}
+impl<S: ConnectionState> Future for ConnectionDriver<S>
 where
     S::Io: Receiver + Unpin,
     <S::Io as Receiver>::Family: Read<Metadata = ()> + Write<(), Report = ()> + Flush,
@@ -253,25 +259,22 @@ where
     type Output = Outcome<<S::Io as Receiver>::Family>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        let shared = &this.shared;
-        if let Some(end) = shared.with(|d| d.summary.end) {
+        if let Some(end) = this.access.register(cx.waker().clone()) {
             this.transport = None;
             return Poll::Ready(Ok(end));
         }
-        let Some(transport) = this.transport.as_mut() else {
-            return Poll::Ready(Ok(
-                shared.with(|d| d.summary.end.unwrap_or(ConnectionEnd::Panicked))
-            ));
-        };
-        register_driver(shared, cx.waker().clone());
-        let result = transport.drive(shared, cx);
+        let transport = this
+            .transport
+            .as_mut()
+            .expect("live driver owns the transport");
+        let result = transport.drive(&mut this.access, cx);
         if let Poll::Ready(ref outcome) = result {
             let end = match outcome {
                 Ok(end) => *end,
                 Err(DriveError::Protocol { source }) => ConnectionEnd::Failed(source.code()),
                 Err(_) => ConnectionEnd::Transport,
             };
-            finish(shared, end);
+            this.access.finish(end);
             this.transport = None;
         }
         result

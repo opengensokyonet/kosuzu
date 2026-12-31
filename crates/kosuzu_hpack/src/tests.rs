@@ -299,13 +299,9 @@ fn minimum_capacity_evicts_even_after_regrowth() {
         encoder.set_max_table_size(size).unwrap();
         decoder.set_max_protocol_table_size(size);
     }
-    assert_eq!(
-        encoder.set_max_table_size(129),
-        Err(TableSizeError {
-            requested: 129,
-            limit: 128
-        })
-    );
+    let error = encoder.set_max_table_size(129).unwrap_err();
+    assert_eq!(error.requested(), 129);
+    assert_eq!(error.limit(), 128);
     assert_eq!(encoder.table_size(), 34);
     wire.clear();
     encoder.encode(&fields[1..], &mut wire).unwrap();

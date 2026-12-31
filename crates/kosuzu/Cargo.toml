@@ -17,7 +17,7 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
-default = ["wire", "hpack", "connection"]
+default = ["std", "wire", "hpack", "connection"]
 std = ["kosuzu_connection?/std"]
 wire = ["dep:kosuzu_wire"]
 hpack = ["dep:kosuzu_hpack"]

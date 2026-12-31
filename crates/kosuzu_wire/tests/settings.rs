@@ -107,7 +107,7 @@ fn value_domains_and_role() {
     }
     for value in [0, 16383, 16777216, u32::MAX] {
         assert!(
-            matches!(violation(client,5,value,protocol),SettingError::MaxFrameSize{source} if source.value==value)
+            matches!(violation(client,5,value,protocol),SettingError::MaxFrameSize{source} if source.value()==value)
         );
     }
 }

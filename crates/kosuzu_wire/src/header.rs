@@ -7,11 +7,22 @@ use snafu::{Snafu, ensure};
 pub struct MaxFrameSize(u32);
 
 /// Invalid SETTINGS_MAX_FRAME_SIZE, a connection PROTOCOL_ERROR.
+///
+/// ```compile_fail,E0616
+/// fn overwrite(error: &mut kosuzu_wire::header::MaxFrameSizeError) {
+///     error.value = 0;
+/// }
+/// ```
 #[derive(Debug, Snafu)]
 #[snafu(display("maximum frame size {value} outside 16384..=16777215"))]
 pub struct MaxFrameSizeError {
+    value: u32,
+}
+impl MaxFrameSizeError {
     /// Rejected setting.
-    pub value: u32,
+    pub const fn value(&self) -> u32 {
+        self.value
+    }
 }
 
 impl MaxFrameSize {
@@ -88,15 +99,34 @@ frame_types! {
 }
 
 /// An envelope exceeding the configured or representable length.
+///
+/// ```compile_fail,E0616
+/// fn overwrite(error: &mut kosuzu_wire::header::FrameSizeError) {
+///     error.length = 0;
+/// }
+/// ```
 #[derive(Debug, Snafu)]
 #[snafu(display("payload of {length} octets exceeds {limit:?}"))]
 pub struct FrameSizeError {
-    /// Number of payload bytes.
-    pub length: usize,
-    /// Configured maximum.
-    pub limit: MaxFrameSize,
+    length: usize,
+    limit: MaxFrameSize,
 }
 impl FrameSizeError {
+    /// Number of payload bytes.
+    pub const fn length(&self) -> usize {
+        self.length
+    }
+    /// Configured maximum.
+    pub const fn limit(&self) -> MaxFrameSize {
+        self.limit
+    }
+    pub(crate) fn check(length: usize, limit: MaxFrameSize) -> Result<(), Self> {
+        ensure!(
+            length <= limit.get() as usize,
+            FrameSizeSnafu { length, limit }
+        );
+        Ok(())
+    }
     /// RFC 9113 §4.2. This codec rejects oversized frames at connection scope.
     pub const fn error_code(&self) -> ErrorCode {
         ErrorCode::FRAME_SIZE_ERROR
@@ -159,10 +189,7 @@ impl FrameHeader {
         stream_id: StreamId,
         limit: MaxFrameSize,
     ) -> Result<Self, FrameSizeError> {
-        ensure!(
-            length <= limit.get() as usize,
-            FrameSizeSnafu { length, limit }
-        );
+        FrameSizeError::check(length, limit)?;
         Ok(Self {
             length: length as u32,
             kind,
@@ -177,17 +204,11 @@ impl FrameHeader {
     ) -> Result<Self, DecodeHeaderError> {
         let available = input.remaining();
         ensure!(available >= Self::LEN, TruncatedSnafu { available });
-        Ok(Self::read_complete(input, limit)?)
-    }
-    pub(crate) fn read_complete(
-        input: &mut (impl Buf + ?Sized),
-        limit: MaxFrameSize,
-    ) -> Result<Self, FrameSizeError> {
         let length = input.get_uint(3) as usize;
         let kind = FrameType(input.get_u8());
         let flags = input.get_u8();
         let stream_id = StreamId::from_wire(input.get_u32());
-        Self::new(length, kind, flags, stream_id, limit)
+        Ok(Self::new(length, kind, flags, stream_id, limit)?)
     }
     /// Write the header with the reserved bit cleared.
     pub fn encode(self, out: &mut (impl BufMut + ?Sized)) -> Result<(), CapacityError> {

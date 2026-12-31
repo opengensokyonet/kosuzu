@@ -11,13 +11,18 @@
 //!
 //! # Feature flags
 //!
-//! - `std` *(opt-in)*: enables `nitori_driver/std` and `nitori_sync/std` so
-//!   the shared driver can use `Arc<Mutex<_>>` and implement `Send`. Without
-//!   `std`, share [`ConnectionDriver`] in an `Rc<RefCell<_>>`.
+//! - `std` (enabled by default) forwards standard library support to the
+//!   transport, synchronization and error dependencies. With unwinding,
+//!   independent wakeups complete before a panic propagates. Disable default
+//!   features for `no_std` with `alloc`, where cleanup runs directly.
+//!
+//! Wrap [`Connection`] in `Rc<RefCell<_>>`, `Arc<Mutex<_>>` (with `std`) or
+//! [`nitori_sync::Exclusive`]. Claim [`ConnectionDriver`] before creating
+//! application handles on shared state.
 //!
 //! # Key items and modules
 //!
-//! - Driver and handles: [`ConnectionDriver`], [`SharedConnectionDriver`],
+//! - Driver and handles: [`Connection`], [`ConnectionDriver`],
 //!   [`ConnectionHandle`], [`BidirectionalStream`], [`ReceiveEnd`], and
 //!   [`SendEnd`].
 //! - Messages and events: [`Headers`], [`BuildHeaders`], [`Control`],
@@ -41,18 +46,18 @@
 //!
 //! # Example
 //!
-//! A host owns the task polling [`SharedConnectionDriver`] alongside
+//! A host owns the task polling [`ConnectionDriver`] alongside
 //! application tasks using [`ConnectionHandle`]:
 //!
 //! ```
 //! use std::{cell::RefCell, rc::Rc};
-//! use kosuzu_connection::{ConnectionDriver, ConnectionHandle, SharedConnectionDriver};
+//! use kosuzu_connection::{Connection, ConnectionHandle, ConnectionDriver};
 //! use kosuzu_wire::Role;
 //!
 //! fn attach<I>(io: I) {
-//!     let shared = Rc::new(RefCell::new(ConnectionDriver::new(Role::Client, io)));
-//!     let driver = SharedConnectionDriver::new(shared.clone()).unwrap();
-//!     let handle = ConnectionHandle::new(shared);
+//!     let shared = Rc::new(RefCell::new(Connection::new(Role::Client, io)));
+//!     let driver = ConnectionDriver::new(shared.clone()).unwrap();
+//!     let handle = ConnectionHandle::new(shared).unwrap();
 //!     let request = async move {
 //!         let mut stream = handle.open_request().await?;
 //!         // Send pseudo-headers first, preserving the indexing policy.
@@ -92,16 +97,16 @@
 //! use bytes::Bytes;
 //! use iku_semantics::{field::FieldIndexing, head::RequestControl as _};
 //! use kosuzu_connection::{
-//!     AcceptRequestError, ConnectionDriver, ConnectionHandle, Control, Event,
-//!     SharedConnectionDriver,
+//!     AcceptRequestError, Connection, ConnectionHandle, Control, Event,
+//!     ConnectionDriver,
 //! };
 //! use kosuzu_hpack::Field;
 //! use kosuzu_wire::Role;
 //!
 //! {
-//!     let shared = Rc::new(RefCell::new(ConnectionDriver::new(Role::Server, &mut tls)));
-//!     let driver = SharedConnectionDriver::new(shared.clone())?;
-//!     let handle = ConnectionHandle::new(shared);
+//!     let shared = Rc::new(RefCell::new(Connection::new(Role::Server, &mut tls)));
+//!     let driver = ConnectionDriver::new(shared.clone())?;
+//!     let handle = ConnectionHandle::new(shared)?;
 //!
 //!     let drive = async move { Ok::<_, Box<dyn std::error::Error>>(driver.await?) };
 //!     let serve = async move {
@@ -149,7 +154,7 @@
 )]
 #![feature(impl_trait_in_assoc_type)]
 extern crate alloc;
-#[cfg(any(feature = "std", test))]
+#[cfg(test)]
 extern crate std;
 
 mod driver;
@@ -158,11 +163,13 @@ mod handles;
 mod message;
 mod state;
 mod transport;
-pub use driver::{ConnectionDriver, DriverClaimedError, SharedConnection, SharedConnectionDriver};
+pub use driver::{
+    Connection, ConnectionDriver, ConnectionState, DriverClaimedError, SharedConnection,
+};
 pub use handles::{
     AcceptRequestError, BidirectionalStream, ConnectionEndedError, ConnectionHandle,
-    OpenRequestError, PingAckError, PingError, ReceiveEnd, ReceiveError, SendDataError, SendEnd,
-    SendHeadersError, StreamError, WaitError,
+    DriverUnclaimedError, OpenRequestError, PingAckError, PingError, ReceiveEnd, ReceiveError,
+    SendDataError, SendEnd, SendHeadersError, StreamError, WaitError,
 };
 pub use message::{BuildHeaders, Control, DataError, Headers, IncompleteBodyError, MessageError};
 pub use state::{ConnectionEnd, Event, Goaway, PeerSettings, ProtocolError};
@@ -193,7 +200,7 @@ impl Part for () {
 }
 /// RFC 8441 negotiation. Only servers advertise support.
 pub mod extended_connect {
-    /// Select with [crate::ConnectionDriver::with_part]. Use
+    /// Select with [crate::Connection::with_part]. Use
     /// [Part::disabled] to disable client requests or omit the server advertisement.
     #[derive(Clone, Copy, Default)]
     pub struct Part {

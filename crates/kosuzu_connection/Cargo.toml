@@ -17,8 +17,15 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
-default = []
-std = ["nitori_driver/std", "nitori_sync/std"]
+default = ["std"]
+std = [
+    "bytes/std",
+    "snafu/std",
+    "nitori_call/std",
+    "nitori_io/std",
+    "nitori_driver/std",
+    "nitori_sync/std",
+]
 
 [dependencies]
 kosuzu_wire.workspace = true
@@ -30,7 +37,6 @@ iku_semantics.workspace = true
 iku_semantics_extended_connect.workspace = true
 iku_uri.workspace = true
 nitori_call.workspace = true
-nitori_clock.workspace = true
 nitori_driver.workspace = true
 nitori_io.workspace = true
 nitori_sync.workspace = true

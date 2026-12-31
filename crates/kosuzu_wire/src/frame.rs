@@ -94,6 +94,7 @@ impl<P: Part> Codec<P> {
     /// use kosuzu_wire::{Codec,Role,ExtendedConnect};
     /// let _ = Codec::new(Role::Server).with(ExtendedConnect).with(ExtendedConnect);
     /// ```
+    #[must_use = "use the returned codec to enable the settings part"]
     pub fn with<Q: Part>(self, _part: Q) -> Codec<(P, Q)> {
         const {
             let _ = <(P, Q)>::SETTINGS;
@@ -105,6 +106,7 @@ impl<P: Part> Codec<P> {
         }
     }
     /// Set the receiver's negotiated limit.
+    #[must_use = "use the returned codec to enforce the negotiated limit"]
     pub fn with_max_frame_size(mut self, limit: MaxFrameSize) -> Self {
         self.limit = limit;
         self
@@ -122,19 +124,31 @@ impl<P: Part> Codec<P> {
         }
         let mut cursor = *input;
         let header = FrameHeader::decode(&mut cursor, self.limit).context(HeaderSnafu)?;
-        let available = cursor.len();
-        let Ok(body) = SplitTo::split_to(&mut cursor, header.length()) else {
-            return TruncatedSnafu { header, available }.fail();
-        };
-        *input = cursor;
-        Ok(Some(self.parse(header, body)?))
+        let result = self.parse(header, &mut cursor);
+        if matches!(result, Ok(_) | Err(DecodeError::Payload { .. })) {
+            *input = cursor;
+        }
+        result.map(Some)
     }
 
-    pub(crate) fn parse<'a>(
+    /// Parse one payload after its nine-byte header has already been consumed.
+    ///
+    /// Recheck the advertised length against this codec's limit. On a size
+    /// error or short input the cursor stays unchanged. Otherwise consume
+    /// exactly [`FrameHeader::length`] bytes, even for an unknown frame or
+    /// a rejected payload. The returned frame borrows only that prefix.
+    pub fn parse<'a>(
         &self,
         header: FrameHeader,
-        body: &'a [u8],
-    ) -> Result<Frame<'a>, PayloadError> {
+        input: &mut &'a [u8],
+    ) -> Result<Frame<'a>, DecodeError> {
+        FrameSizeError::check(header.length(), self.limit)
+            .map_err(DecodeHeaderError::from)
+            .context(HeaderSnafu)?;
+        let available = input.len();
+        let Ok(body) = SplitTo::split_to(input, header.length()) else {
+            return TruncatedSnafu { header, available }.fail();
+        };
         let payload = payload::parse::<P>(header, body, self.sender)?;
         Ok(Frame { header, payload })
     }
@@ -150,8 +164,7 @@ impl<P: Part> Codec<P> {
         body: &'a [u8],
     ) -> Result<Outgoing<'a>, PrepareError> {
         let header = FrameHeader::new(body.len(), kind, flags, stream_id, self.limit)?;
-        let frame = self.parse(header, body)?;
-        if let Payload::Settings(settings) = frame.payload {
+        if let Payload::Settings(settings) = payload::parse::<P>(header, body, self.sender)? {
             settings.check_send()?;
         }
         Ok(Outgoing::new(header, body))
