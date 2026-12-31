@@ -2,9 +2,19 @@
 name = "kosuzu_wire"
 version.workspace = true
 edition.workspace = true
-publish.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+documentation = "https://docs.rs/kosuzu_wire"
+readme = "README.md"
 description = "HTTP/2 frame, settings and connection preface codecs for no_std"
+keywords = ["http", "http2", "h2", "wire", "no-std"]
+categories = ["network-programming", "web-programming::http-client", "web-programming::http-server", "no-std"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 bytes.workspace = true

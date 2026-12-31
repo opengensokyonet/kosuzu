@@ -1,18 +1,48 @@
-//! HTTP/2 framing (RFC 9113) and opt-in SETTINGS extensions.
+//! HTTP/2 framing, settings, error codes, and connection preface codecs
+//! ([RFC 9113]) with opt-in `SETTINGS` extensions ([RFC 8441]).
 //!
-//! A [`Codec`] describes one direction. Use the sender's role and the
-//! receiver's advertised frame size. Field block fragments stay compressed.
+//! **Early preview (`0.1.0-alpha.1`):** Experimental API that may change
+//! before stability. Requires nightly Rust (`impl_trait_in_assoc_type`).
+//! Also re-exported as `kosuzu::wire` from the
+//! [`kosuzu`](https://docs.rs/kosuzu) umbrella crate.
+//!
+//! This crate builds in `no_std` environments with `alloc` and forbids
+//! `unsafe` code.
+//!
+//! # Modules and key types
+//!
+//! - [`frame`]: [`Codec`], [`Frame`], [`Payload`], and [`frame::Outgoing`].
+//!   A [`Codec`] describes one direction using the sender's [`Role`] and the
+//!   receiver's advertised [`MaxFrameSize`]; field block fragments remain
+//!   compressed.
+//! - [`header`]: [`FrameHeader`], [`FrameType`], [`MaxFrameSize`], and
+//!   [`flags`].
+//! - [`preface`]: [`CLIENT_CONNECTION_PREFACE`] and incremental [`Preface`]
+//!   verification.
+//! - [`settings`]: [`settings::Settings`], [`Part`], and opt-in
+//!   [`ExtendedConnect`] (`SETTINGS_ENABLE_CONNECT_PROTOCOL`).
+//! - [`stream`], [`error_code`], [`Scope`], and [`CapacityError`]:
+//!   [`StreamId`], [`ErrorCode`], violation scope, and output capacity checks.
+//! - [`io`]: asynchronous frame reading and writing operations over
+//!   `nitori_io` byte streams.
+//!
+//! # Example
 //!
 //! ```
-//! use kosuzu_wire::{Codec, Role, StreamId, FrameType, Payload, flags};
+//! use kosuzu_wire::{Codec, FrameType, Payload, Role, StreamId, flags};
+//!
 //! let codec = Codec::new(Role::Client);
 //! let mut bytes = [0u8; 12];
-//! codec.prepare(FrameType::DATA, flags::END_STREAM, StreamId::new(1)?, b"end")?
+//! codec
+//!     .prepare(FrameType::DATA, flags::END_STREAM, StreamId::new(1)?, b"end")?
 //!     .encode(&mut bytes.as_mut_slice())?;
 //! let frame = codec.decode(&mut bytes.as_slice())?.unwrap();
 //! assert!(matches!(frame.payload, Payload::Data(b"end")));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+//!
+//! [RFC 9113]: https://www.rfc-editor.org/rfc/rfc9113.html
+//! [RFC 8441]: https://www.rfc-editor.org/rfc/rfc8441.html
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

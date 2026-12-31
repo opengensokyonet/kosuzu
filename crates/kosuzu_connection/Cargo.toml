@@ -2,17 +2,27 @@
 name = "kosuzu_connection"
 version.workspace = true
 edition.workspace = true
-publish.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+documentation = "https://docs.rs/kosuzu_connection"
+readme = "README.md"
 description = "HTTP/2 connection driver and independent request stream ends"
+keywords = ["http", "http2", "h2", "async", "no-std"]
+categories = ["network-programming", "web-programming::http-client", "web-programming::http-server", "no-std"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = []
 std = ["nitori_driver/std", "nitori_sync/std"]
 
 [dependencies]
-kosuzu_wire = { path = "../kosuzu_wire" }
-kosuzu_hpack = { path = "../kosuzu_hpack" }
+kosuzu_wire.workspace = true
+kosuzu_hpack.workspace = true
 bytes.workspace = true
 iku_pseudo_headers.workspace = true
 iku_pseudo_headers_extended_connect.workspace = true

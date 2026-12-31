@@ -1,19 +1,48 @@
-//! HTTP/2 over a single byte stream. Share a [ConnectionDriver] in a
-//! host-selected cell, poll one [SharedConnectionDriver] and clone the
-//! [ConnectionHandle] for application tasks. Enable the `std` feature for
-//! a Send driver with `Arc<Mutex<_>>`. No executor or timer is required.
+//! Multiplexed HTTP/2 connection driver and independent request stream ends
+//! over a single duplex `nitori_io` byte stream ([RFC 9113]).
 //!
-//! Requests are client initiated. Server push is disabled. Each of at most
-//! 100 retained streams has 65,535 bytes of receive credit. The connection
-//! can retain 1 MiB of DATA. Header lists and compressed blocks are each
-//! limited to 64 KiB, with at most 16 continuations and 16 informational
-//! responses per stream. Burst limits are 128 received or peer-induced
-//! resets, 128 empty nonterminal DATA frames and 1024 control frames
-//! (including unknown frames). Valid progress reduces accumulated counts
-//! incrementally. Exceeding a limit closes the connection.
-//! Control output is capped at 2048 pending frames.
+//! **Early preview (`0.1.0-alpha.1`):** Experimental API that may change
+//! before stability. Requires nightly Rust (`impl_trait_in_assoc_type`).
+//! Also re-exported as `kosuzu::connection` from the
+//! [`kosuzu`](https://docs.rs/kosuzu) umbrella crate.
 //!
-//! A host owns the task polling the shared driver.
+//! This crate builds in `no_std` environments with `alloc` and forbids
+//! `unsafe` code. No executor or timer is required.
+//!
+//! # Feature flags
+//!
+//! - `std` *(opt-in)*: enables `nitori_driver/std` and `nitori_sync/std` so
+//!   the shared driver can use `Arc<Mutex<_>>` and implement `Send`. Without
+//!   `std`, share [`ConnectionDriver`] in an `Rc<RefCell<_>>`.
+//!
+//! # Key items and modules
+//!
+//! - Driver and handles: [`ConnectionDriver`], [`SharedConnectionDriver`],
+//!   [`ConnectionHandle`], [`BidirectionalStream`], [`ReceiveEnd`], and
+//!   [`SendEnd`].
+//! - Messages and events: [`Headers`], [`BuildHeaders`], [`Control`],
+//!   [`Event`], [`Goaway`], and [`PeerSettings`].
+//! - Extensions and upgrades: [`Part`], [`extended_connect`] (RFC 8441), and
+//!   [`h2c`] (RFC 7540 §3.2 legacy HTTP/1.1 upgrade).
+//! - Diagnostics: [`DriveError`], [`ProtocolError`], [`MessageError`],
+//!   [`StreamError`], and [`ConnectionEnd`].
+//!
+//! # Built-in resource limits
+//!
+//! Requests are client-initiated and server push is disabled. Each of at
+//! most 100 retained streams has 65,535 bytes of receive credit, and the
+//! connection retains at most 1 MiB of `DATA`. Header lists and compressed
+//! blocks are each limited to 64 KiB, with at most 16 `CONTINUATION` frames
+//! and 16 informational responses per stream. Burst limits are 128 received
+//! or peer-induced resets, 128 empty nonterminal `DATA` frames, and 1,024
+//! control frames (including unknown frames); valid progress reduces
+//! accumulated counts incrementally, and exceeding any limit closes the
+//! connection. Pending control output is capped at 2,048 frames.
+//!
+//! # Example
+//!
+//! A host owns the task polling [`SharedConnectionDriver`] alongside
+//! application tasks using [`ConnectionHandle`]:
 //!
 //! ```
 //! use std::{cell::RefCell, rc::Rc};
@@ -29,9 +58,17 @@
 //!         // Send pseudo-headers first, preserving the indexing policy.
 //!         use iku_semantics::field::FieldIndexing;
 //!         use kosuzu_hpack::Field;
-//!         let fields = [(":method", "GET"), (":scheme", "https"),
-//!             (":authority", "example.org"), (":path", "/")].map(|(name, value)|
-//!                 Field { name: name.into(), value: value.into(), indexing: FieldIndexing::Allow });
+//!         let fields = [
+//!             (":method", "GET"),
+//!             (":scheme", "https"),
+//!             (":authority", "example.org"),
+//!             (":path", "/"),
+//!         ]
+//!         .map(|(name, value)| Field {
+//!             name: name.into(),
+//!             value: value.into(),
+//!             indexing: FieldIndexing::Allow,
+//!         });
 //!         stream.send.send_headers(&fields, true).await?;
 //!         while let Some(event) = stream.receive.receive().await? {
 //!             println!("{event:?}");
@@ -42,6 +79,66 @@
 //!     # drop((driver, request));
 //! }
 //! ```
+//!
+//! Integration excerpt — accepting multiplexed requests on a server and
+//! borrowing a `kasen_record::TlsStream` (negotiated with ALPN `h2`) so TLS
+//! `close_notify` can run after HTTP/2 drains (requires `bytes` and `tokio`;
+//! see `crates/kosuzu_connection/tests/https2/exchange.rs` for full runnable
+//! tests):
+//!
+//! ```rust,ignore
+//! use std::{cell::RefCell, rc::Rc};
+//!
+//! use bytes::Bytes;
+//! use iku_semantics::{field::FieldIndexing, head::RequestControl as _};
+//! use kosuzu_connection::{
+//!     AcceptRequestError, ConnectionDriver, ConnectionHandle, Control, Event,
+//!     SharedConnectionDriver,
+//! };
+//! use kosuzu_hpack::Field;
+//! use kosuzu_wire::Role;
+//!
+//! {
+//!     let shared = Rc::new(RefCell::new(ConnectionDriver::new(Role::Server, &mut tls)));
+//!     let driver = SharedConnectionDriver::new(shared.clone())?;
+//!     let handle = ConnectionHandle::new(shared);
+//!
+//!     let drive = async move { Ok::<_, Box<dyn std::error::Error>>(driver.await?) };
+//!     let serve = async move {
+//!         let status: [Field<Bytes>; 1] = [Field {
+//!             name: Bytes::from_static(b":status"),
+//!             value: Bytes::from_static(b"200"),
+//!             indexing: FieldIndexing::Allow,
+//!         }];
+//!         loop {
+//!             let mut stream = match handle.accept_request().await {
+//!                 Ok(stream) => stream,
+//!                 Err(AcceptRequestError::Draining) | Err(AcceptRequestError::Wait { .. }) => break,
+//!                 Err(err) => return Err(err.into()),
+//!             };
+//!             while let Some(event) = stream.receive.receive().await? {
+//!                 if let Event::Headers(headers) = event {
+//!                     match headers.control {
+//!                         Control::Request(req) => {
+//!                             let _method = req.method();
+//!                         }
+//!                         Control::Trailers => {}
+//!                         _ => {}
+//!                     }
+//!                 }
+//!             }
+//!             stream.send.send_headers(&status, false).await?;
+//!             stream.send.send_data(b"ok", true).await?;
+//!         }
+//!         Ok::<(), Box<dyn std::error::Error>>(())
+//!     };
+//!
+//!     let (_end, ()) = tokio::try_join!(drive, serve)?;
+//! }
+//! tls.shutdown().await?;
+//! ```
+//!
+//! [RFC 9113]: https://www.rfc-editor.org/rfc/rfc9113.html
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
