@@ -1,7 +1,7 @@
 //! Multiplexed HTTP/2 connection driver and independent request stream ends
 //! over a single duplex `nitori_io` byte stream ([RFC 9113]).
 //!
-//! **Early preview (`0.1.0-alpha.1`):** Experimental API that may change
+//! **Early preview (`0.1.0-alpha.2`):** Experimental API that may change
 //! before stability. Requires nightly Rust (`impl_trait_in_assoc_type`).
 //! Also re-exported as `kosuzu::connection` from the
 //! [`kosuzu`](https://docs.rs/kosuzu) umbrella crate.

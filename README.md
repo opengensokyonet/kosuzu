@@ -4,7 +4,7 @@ HTTP/2 connections, framing, and HPACK header compression for [Open Gensokyo Net
 
 `kosuzu` implements HTTP/2 framing (RFC 9113), HPACK header compression (RFC 7541), Extended CONNECT negotiation (RFC 8441), legacy HTTP/1.1 `h2c` upgrade handoff (RFC 7540 §3.2), and a multiplexed HTTP/2 connection driver built on `iku` HTTP semantics and `nitori_driver` / `nitori_io`. All crates support `no_std` with `alloc` and forbid `unsafe` code.
 
-> **Early preview (`0.1.0-alpha.1`):** All crates in this repository are experimental preview releases. Public APIs and feature sets may change before stability. Nightly Rust is required for `kosuzu_connection` and default `kosuzu` features (see [Development](#development)).
+> **Early preview (`0.1.0-alpha.2`):** All crates in this repository are experimental preview releases. Public APIs and feature sets may change before stability. Nightly Rust is required for `kosuzu_connection` and default `kosuzu` features (see [Development](#development)).
 
 Source: [opengensokyonet/kosuzu](https://github.com/opengensokyonet/kosuzu).
 
@@ -28,28 +28,28 @@ Default features (`wire`, `hpack`, `connection`, `std`):
 
 ```toml
 [dependencies]
-kosuzu = "0.1.0-alpha.1"
+kosuzu = "0.1.0-alpha.2"
 ```
 
 For all three modules in `no_std` with `alloc`:
 
 ```toml
 [dependencies]
-kosuzu = { version = "0.1.0-alpha.1", default-features = false, features = ["connection"] }
+kosuzu = { version = "0.1.0-alpha.2", default-features = false, features = ["connection"] }
 ```
 
 Or depend on an individual crate directly:
 
 ```toml
 [dependencies]
-kosuzu_hpack = "0.1.0-alpha.1"
+kosuzu_hpack = "0.1.0-alpha.2"
 ```
 
 ## Quick start
 
 ### Stateful HPACK compression and `Never` indexing preservation (`kosuzu::hpack`)
 
-**Runnable example** — requires `kosuzu = "0.1.0-alpha.1"` and `iku_semantics = "0.1.0-alpha.1"`. Keep one `Encoder` and one `Decoder` per connection, and consume each decoded iterator to completion in wire order across all streams: repeated non-sensitive headers shrink via the dynamic table, while `FieldIndexing::Never` (such as `authorization`) is preserved end to end:
+**Runnable example** — requires `kosuzu = "0.1.0-alpha.2"` and `iku_semantics = "0.1.0-alpha.2"`. Keep one `Encoder` and one `Decoder` per connection, and consume each decoded iterator to completion in wire order across all streams: repeated non-sensitive headers shrink via the dynamic table, while `FieldIndexing::Never` (such as `authorization`) is preserved end to end:
 
 ```rust
 use iku_semantics::field::FieldIndexing;
@@ -89,7 +89,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ### Encoding and decoding an HTTP/2 frame (`kosuzu::wire`)
 
-**Runnable example** — requires only `kosuzu = "0.1.0-alpha.1"`:
+**Runnable example** — requires only `kosuzu = "0.1.0-alpha.2"`:
 
 ```rust
 use kosuzu::wire::{Codec, FrameType, Payload, Role, StreamId, flags};
@@ -114,9 +114,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```toml
 [dependencies]
 bytes = "1.12.1"
-iku_semantics = "0.1.0-alpha.1"
-kasen_record = "0.1.0-alpha.1"
-kosuzu = "0.1.0-alpha.1"
+iku_semantics = "0.1.0-alpha.2"
+kasen_record = "0.1.0-alpha.2"
+kosuzu = "0.1.0-alpha.2"
 tokio = { version = "1", features = ["macros", "rt"] }
 ```
 

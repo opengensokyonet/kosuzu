@@ -2,7 +2,7 @@
 
 HTTP/2 framing, settings, error codes, and connection preface codecs ([RFC 9113](https://www.rfc-editor.org/rfc/rfc9113.html)) with opt-in `SETTINGS` extensions ([RFC 8441](https://www.rfc-editor.org/rfc/rfc8441.html)) and incremental preface matching. Builds in `no_std` with `alloc` and forbids `unsafe` code.
 
-> **Early preview (`0.1.0-alpha.1`):** Experimental preview release. Public APIs may change before stability.
+> **Early preview (`0.1.0-alpha.2`):** Experimental preview release. Public APIs may change before stability.
 
 Also re-exported as `kosuzu::wire` from the [`kosuzu`](https://docs.rs/kosuzu) umbrella crate.
 
@@ -10,12 +10,12 @@ Also re-exported as `kosuzu::wire` from the [`kosuzu`](https://docs.rs/kosuzu) u
 
 ```toml
 [dependencies]
-kosuzu_wire = "0.1.0-alpha.1"
+kosuzu_wire = "0.1.0-alpha.2"
 ```
 
 ## Example
 
-**Runnable example** (requires only `kosuzu_wire = "0.1.0-alpha.1"`):
+**Runnable example** (requires only `kosuzu_wire = "0.1.0-alpha.2"`):
 
 ```rust
 use kosuzu_wire::{Codec, FrameType, Payload, Role, StreamId, flags};

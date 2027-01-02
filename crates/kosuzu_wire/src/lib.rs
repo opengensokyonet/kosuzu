@@ -1,7 +1,7 @@
 //! HTTP/2 framing, settings, error codes, and connection preface codecs
 //! ([RFC 9113]) with opt-in `SETTINGS` extensions ([RFC 8441]).
 //!
-//! **Early preview (`0.1.0-alpha.1`):** Experimental API that may change
+//! **Early preview (`0.1.0-alpha.2`):** Experimental API that may change
 //! before stability.
 //! Also re-exported as `kosuzu::wire` from the
 //! [`kosuzu`](https://docs.rs/kosuzu) umbrella crate.

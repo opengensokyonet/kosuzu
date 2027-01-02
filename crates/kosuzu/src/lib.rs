@@ -6,7 +6,7 @@
 //! on `kosuzu` for a single entry point with Cargo feature selection, or
 //! depend on the individual `kosuzu_*` subcrates directly.
 //!
-//! **Early preview (`0.1.0-alpha.1`):** APIs are experimental and may change
+//! **Early preview (`0.1.0-alpha.2`):** APIs are experimental and may change
 //! before stability. Enabling `connection` (included in default
 //! features) requires nightly Rust (`impl_trait_in_assoc_type`).
 //!

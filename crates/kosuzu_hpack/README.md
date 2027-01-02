@@ -2,7 +2,7 @@
 
 Stateful HPACK header block encoder and decoder for HTTP/2 ([RFC 7541](https://www.rfc-editor.org/rfc/rfc7541.html)) built on `iku_field_coding` and `iku_semantics::field::FieldIndexing`. Builds in `no_std` with `alloc` and forbids `unsafe` code.
 
-> **Early preview (`0.1.0-alpha.1`):** Experimental preview release. Public APIs may change before stability.
+> **Early preview (`0.1.0-alpha.2`):** Experimental preview release. Public APIs may change before stability.
 
 Also re-exported as `kosuzu::hpack` from the [`kosuzu`](https://docs.rs/kosuzu) umbrella crate.
 
@@ -10,8 +10,8 @@ Also re-exported as `kosuzu::hpack` from the [`kosuzu`](https://docs.rs/kosuzu) 
 
 ```toml
 [dependencies]
-kosuzu_hpack = "0.1.0-alpha.1"
-iku_semantics = "0.1.0-alpha.1"
+kosuzu_hpack = "0.1.0-alpha.2"
+iku_semantics = "0.1.0-alpha.2"
 ```
 
 ## Example

@@ -4,7 +4,7 @@ HTTP/2 framing, HPACK header compression, and connection driver for [Open Gensok
 
 `kosuzu` is a thin `no_std` (with `alloc`) umbrella crate re-exporting `kosuzu_wire`, `kosuzu_hpack`, and `kosuzu_connection` behind Cargo features. It forbids `unsafe` code.
 
-> **Early preview (`0.1.0-alpha.1`):** Experimental preview release. Public APIs may change before stability. Nightly Rust is required when `connection` is enabled.
+> **Early preview (`0.1.0-alpha.2`):** Experimental preview release. Public APIs may change before stability. Nightly Rust is required when `connection` is enabled.
 
 ## Feature flags
 
@@ -21,21 +21,21 @@ Default features (`wire`, `hpack`, `connection`, `std`):
 
 ```toml
 [dependencies]
-kosuzu = "0.1.0-alpha.1"
+kosuzu = "0.1.0-alpha.2"
 ```
 
 For all three modules in `no_std` with `alloc`:
 
 ```toml
 [dependencies]
-kosuzu = { version = "0.1.0-alpha.1", default-features = false, features = ["connection"] }
+kosuzu = { version = "0.1.0-alpha.2", default-features = false, features = ["connection"] }
 ```
 
 HPACK only:
 
 ```toml
 [dependencies]
-kosuzu = { version = "0.1.0-alpha.1", default-features = false, features = ["hpack"] }
+kosuzu = { version = "0.1.0-alpha.2", default-features = false, features = ["hpack"] }
 ```
 
 ## Choosing `kosuzu` vs subcrates
@@ -46,12 +46,12 @@ Use `kosuzu` when you want a single dependency for HTTP/2 framing, HPACK, and co
 
 ### Stateful HPACK header compression (`kosuzu::hpack`)
 
-**Runnable example** — requires `kosuzu = "0.1.0-alpha.1"` and `iku_semantics = "0.1.0-alpha.1"` in `Cargo.toml`:
+**Runnable example** — requires `kosuzu = "0.1.0-alpha.2"` and `iku_semantics = "0.1.0-alpha.2"` in `Cargo.toml`:
 
 ```toml
 [dependencies]
-kosuzu = "0.1.0-alpha.1"
-iku_semantics = "0.1.0-alpha.1"
+kosuzu = "0.1.0-alpha.2"
+iku_semantics = "0.1.0-alpha.2"
 ```
 
 Keep one `Encoder` and one `Decoder` per connection, exhausting each `decoder.decode(block)` iterator in connection wire order across all streams:
@@ -98,9 +98,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```toml
 [dependencies]
 bytes = "1.12.1"
-iku_semantics = "0.1.0-alpha.1"
-kasen_record = "0.1.0-alpha.1"
-kosuzu = "0.1.0-alpha.1"
+iku_semantics = "0.1.0-alpha.2"
+kasen_record = "0.1.0-alpha.2"
+kosuzu = "0.1.0-alpha.2"
 tokio = { version = "1", features = ["macros", "rt"] }
 ```
 

@@ -1,6 +1,6 @@
 //! Stateful HPACK header block compression for HTTP/2 ([RFC 7541]).
 //!
-//! **Early preview (`0.1.0-alpha.1`):** Experimental API that may change
+//! **Early preview (`0.1.0-alpha.2`):** Experimental API that may change
 //! before stability. Also re-exported as `kosuzu::hpack` from the
 //! [`kosuzu`](https://docs.rs/kosuzu) umbrella crate.
 //!
