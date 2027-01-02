@@ -44,8 +44,6 @@
 //! [RFC 9113]: https://www.rfc-editor.org/rfc/rfc9113.html
 //! [RFC 8441]: https://www.rfc-editor.org/rfc/rfc8441.html
 #![no_std]
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]
 #![warn(
     clippy::std_instead_of_core,
     clippy::std_instead_of_alloc,

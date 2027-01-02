@@ -1,4 +1,5 @@
-#![forbid(unsafe_code)]
+//! HTTP/2 frame encoding, decoding, and protocol violations.
+
 use kosuzu_wire::{
     Codec, ErrorCode as Code, FrameHeader, FrameType as T, MaxFrameSize, Payload, Role, Scope,
     StreamId,

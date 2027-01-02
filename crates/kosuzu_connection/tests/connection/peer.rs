@@ -1,3 +1,5 @@
+//! Protocol handling and flow control with scripted peer frames.
+
 use super::super::*;
 use kosuzu_hpack::Encoder;
 use kosuzu_wire::settings::{Setting, SettingId};

@@ -1,4 +1,5 @@
-#![forbid(unsafe_code)]
+//! Frame decoder cursor behavior for incomplete, unknown, and invalid frames.
+
 use kosuzu_wire::{
     Codec, ErrorCode, FrameHeader, FrameType, MaxFrameSize, Payload, Role, Scope, StreamId,
     frame::DecodeError, header::DecodeHeaderError,

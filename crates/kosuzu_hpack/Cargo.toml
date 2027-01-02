@@ -21,3 +21,6 @@ bytes.workspace = true
 iku_field_coding.workspace = true
 iku_semantics.workspace = true
 snafu.workspace = true
+
+[lints]
+workspace = true

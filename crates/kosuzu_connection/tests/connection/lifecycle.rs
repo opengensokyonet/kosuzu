@@ -1,3 +1,5 @@
+//! Driver ownership, cancellation, and cleanup.
+
 use super::super::*;
 use std::{
     cell::Cell as Counter,

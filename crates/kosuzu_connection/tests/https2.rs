@@ -1,4 +1,5 @@
-#![forbid(unsafe_code)]
+//! HTTP/2 exchanges over TLS 1.3 with ALPN negotiation.
+
 mod https2 {
     use iku_semantics::field::FieldIndexing;
     use kosuzu_hpack::Field;

@@ -145,8 +145,6 @@
 //!
 //! [RFC 9113]: https://www.rfc-editor.org/rfc/rfc9113.html
 #![no_std]
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]
 #![warn(
     clippy::std_instead_of_core,
     clippy::std_instead_of_alloc,

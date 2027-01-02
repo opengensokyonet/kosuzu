@@ -1,4 +1,5 @@
-#![forbid(unsafe_code)]
+//! SETTINGS validation, ordering, and extension negotiation.
+
 use kosuzu_wire::{
     Codec, ErrorCode, ExtendedConnect, FrameType, Part, Payload, Role, Scope, StreamId,
     frame::{DecodeError, PrepareError, ViolationError},

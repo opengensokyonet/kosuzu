@@ -2,7 +2,7 @@
 
 HTTP/2 framing, HPACK header compression, and connection driver for [Open Gensokyo Network](https://github.com/opengensokyonet), administratively supported by Starspun Works.
 
-`kosuzu` is a thin `no_std` (with `alloc`) umbrella crate re-exporting `kosuzu_wire`, `kosuzu_hpack`, and `kosuzu_connection` behind Cargo features, with `#![forbid(unsafe_code)]`.
+`kosuzu` is a thin `no_std` (with `alloc`) umbrella crate re-exporting `kosuzu_wire`, `kosuzu_hpack`, and `kosuzu_connection` behind Cargo features. It forbids `unsafe` code.
 
 > **Early preview (`0.1.0-alpha.1`):** Experimental preview release. Public APIs may change before stability. Nightly Rust is required when `connection` is enabled.
 

@@ -27,3 +27,6 @@ connection = ["wire", "hpack", "dep:kosuzu_connection"]
 kosuzu_wire = { workspace = true, optional = true }
 kosuzu_hpack = { workspace = true, optional = true }
 kosuzu_connection = { workspace = true, optional = true }
+
+[lints]
+workspace = true

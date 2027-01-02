@@ -1,4 +1,5 @@
-#![forbid(unsafe_code)]
+//! HTTP/2 connection and stream behavior across client and server endpoints.
+
 use bytes::{Buf, BufMut, Bytes};
 use iku_semantics::field::FieldIndexing;
 use kosuzu_connection::*;

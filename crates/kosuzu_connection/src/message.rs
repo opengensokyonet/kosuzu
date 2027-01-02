@@ -220,12 +220,30 @@ pub enum MessageError {
         limit: usize,
     },
 }
+
 /// A declared body was cut short by END_STREAM.
+///
+/// The missing byte count is read-only. Use [`Self::remaining`] to inspect it.
+///
+/// ```compile_fail,E0616
+/// use kosuzu_connection::IncompleteBodyError;
+///
+/// fn clear(error: &mut IncompleteBodyError) {
+///     error.remaining = 0;
+/// }
+/// ```
 #[derive(Debug, Snafu)]
 #[snafu(display("END_STREAM with {remaining} body bytes missing"))]
 pub struct IncompleteBodyError {
-    /// Number of bytes still expected.
-    pub remaining: u64,
+    remaining: u64,
+}
+
+impl IncompleteBodyError {
+    /// Returns the number of body bytes still expected. This is always nonzero.
+    #[must_use]
+    pub const fn remaining(&self) -> u64 {
+        self.remaining
+    }
 }
 
 /// A rejected DATA frame.

@@ -1,3 +1,5 @@
+//! Cleartext HTTP/2 interoperability with curl using prior knowledge.
+
 use super::super::*;
 use std::{
     io::{self, Read as _, Write as _},

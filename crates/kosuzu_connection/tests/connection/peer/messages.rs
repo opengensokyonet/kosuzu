@@ -273,10 +273,8 @@ fn data_length_diagnostics_distinguish_short_and_excess_and_are_retryable() {
     assert!(matches!(
         head,
         SendHeadersError::Message {
-            source: MessageError::Incomplete {
-                source: IncompleteBodyError { remaining: 4 }
-            }
-        }
+            source: MessageError::Incomplete { source }
+        } if source.remaining() == 4
     ));
     run(r.send.send_headers(&q, false)).unwrap();
     let short = run(r.send.send_data(b"x", true)).unwrap_err();
@@ -288,7 +286,7 @@ fn data_length_diagnostics_distinguish_short_and_excess_and_are_retryable() {
     let source = short.source().unwrap();
     assert!(matches!(
         source.downcast_ref::<DataError>(),
-        Some(DataError::Incomplete { .. })
+        Some(DataError::Incomplete { source }) if source.remaining() == 3
     ));
     assert_eq!(
         source.source().unwrap().to_string(),

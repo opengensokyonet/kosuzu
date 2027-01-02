@@ -20,3 +20,6 @@ rustdoc-args = ["--cfg", "docsrs"]
 bytes.workspace = true
 nitori_bytes.workspace = true
 snafu.workspace = true
+
+[lints]
+workspace = true
